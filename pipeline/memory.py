@@ -88,11 +88,13 @@ class ResearchMemory:
     compression_count: int = 0
     compression_token_threshold: int = 512
     hard_item_limit: int = 1024
+    recent_fact_limit: int = 4
+    last_compression: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.mode not in MEMORY_MODES:
             raise ValueError(f"memory mode must be one of {sorted(MEMORY_MODES)}")
-        for name in ("compression_token_threshold", "hard_item_limit"):
+        for name in ("compression_token_threshold", "hard_item_limit", "recent_fact_limit"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
@@ -100,9 +102,23 @@ class ResearchMemory:
             raise ValueError("update_count must be a non-negative integer")
         if not isinstance(self.compression_count, int) or self.compression_count < 0:
             raise ValueError("compression_count must be a non-negative integer")
+        if not isinstance(self.last_compression, dict):
+            raise TypeError("last_compression must be a dict")
         for name in (*_LIST_FIELDS, "summary"):
             if not isinstance(getattr(self, name), list):
                 raise TypeError(f"{name} must be a list")
+        for name in ("entities", "constraints", "comparison_targets",
+                     "unresolved_questions", "citations"):
+            if not all(isinstance(item, str) for item in getattr(self, name)):
+                raise TypeError(f"{name} items must be strings")
+        for name in ("confirmed_papers", "verified_facts", "summary"):
+            if not all(isinstance(item, dict) for item in getattr(self, name)):
+                raise TypeError(f"{name} items must be dictionaries")
+        for fact in self.verified_facts:
+            for name in ("source_chunk_ids", "source_paper_ids"):
+                sources = fact.get(name, [])
+                if not isinstance(sources, list) or not all(isinstance(item, str) for item in sources):
+                    raise TypeError(f"{name} must be a list of strings")
 
     @classmethod
     def from_dict(
@@ -158,10 +174,34 @@ class ResearchMemory:
             ]
         )
 
-    def _enforce_hard_limit(self) -> None:
-        for name in _LIST_FIELDS:
+    def _protected_fact_indexes(self) -> set[int]:
+        """Protect recent writes and facts supporting the current cited chunks."""
+        recent = set(range(max(0, len(self.verified_facts) - self.recent_fact_limit),
+                           len(self.verified_facts)))
+        current = set(self.citations)
+        return recent | {
+            index for index, fact in enumerate(self.verified_facts)
+            if current.intersection(fact.get("source_chunk_ids", []))
+        }
+
+    def _enforce_hard_limit(self) -> dict[str, int]:
+        """Emergency storage cap, separate from normal token-budget compaction."""
+        dropped: dict[str, int] = {}
+        for name in (*_LIST_FIELDS, "summary"):
             values = getattr(self, name)
-            setattr(self, name, values[-self.hard_item_limit :])
+            if len(values) <= self.hard_item_limit:
+                continue
+            if name == "verified_facts":
+                protected = self._protected_fact_indexes()
+                priority = [i for i in range(len(values)) if i not in protected]
+                priority += sorted(protected)
+                keep = set(priority[-self.hard_item_limit:])
+                retained = [value for i, value in enumerate(values) if i in keep]
+            else:
+                retained = values[-self.hard_item_limit:]
+            dropped[name] = len(values) - len(retained)
+            setattr(self, name, retained)
+        return dropped
 
     def update(
         self,
@@ -238,7 +278,6 @@ class ResearchMemory:
                 if question != message
             ]
         self.update_count += 1
-        self._enforce_hard_limit()
         self.maybe_compress()
 
     def _record_claims(
@@ -280,47 +319,91 @@ class ResearchMemory:
                     "created_turn": turn, "last_used_turn": turn,
                 })
 
-    def maybe_compress(self) -> bool:
-        """Compress only when compressed mode exceeds its configured threshold."""
-        if (
-            self.mode != "compressed"
-            or self.estimated_tokens() <= self.compression_token_threshold
-        ):
-            return False
-        return self.compress()
+    def _deduplicate(self) -> None:
+        """Remove exact duplicates without merging different claims or sources."""
+        for name in (*_LIST_FIELDS, "summary"):
+            if name != "verified_facts":
+                # Keep the latest occurrence, retaining recency ordering.
+                setattr(self, name, list(reversed(_unique(list(reversed(getattr(self, name)))))))
+        facts: dict[str, dict[str, Any]] = {}
+        for fact in self.verified_facts:
+            key = _marker({key: value for key, value in fact.items()
+                           if key not in {"id", "created_turn", "last_used_turn"}})
+            previous = facts.pop(key, None)
+            merged = dict(fact)
+            if previous is not None:
+                if "id" in previous:
+                    merged["id"] = previous["id"]
+                for field_name, aggregate in (("created_turn", min), ("last_used_turn", max)):
+                    turns = [item.get(field_name) for item in (previous, fact)
+                             if isinstance(item.get(field_name), int)
+                             and not isinstance(item.get(field_name), bool)]
+                    if turns:
+                        merged[field_name] = aggregate(turns)
+            facts[key] = merged
+        self.verified_facts = list(facts.values())
 
-    def compress(
-        self,
-        *,
-        max_papers: int = 24,
-        max_entities: int = 32,
-        max_constraints: int = 24,
-        max_comparison_targets: int = 24,
-        max_unresolved: int = 8,
-        max_citations: int = 48,
-        max_facts: int = 12,
-    ) -> bool:
-        """Bound all research fields while retaining recent keys and citation links."""
+    def maybe_compress(self) -> bool:
+        """Run rules only over budget; always enforce the emergency storage cap."""
+        if self.mode == "off":
+            return False
+        run_rules = (self.mode == "compressed"
+                     and self.estimated_tokens() > self.compression_token_threshold)
+        return self._apply_rules(run_rules=run_rules)
+
+    def compress(self) -> bool:
+        """Explicit rule pass. Unique old facts are reserved for semantic compression."""
         if self.mode != "compressed":
             return False
-        limits = {
-            "confirmed_papers": max_papers,
-            "entities": max_entities,
-            "constraints": max_constraints,
-            "comparison_targets": max_comparison_targets,
-            "unresolved_questions": max_unresolved,
-            "citations": max_citations,
-            "verified_facts": max_facts,
+        return self._apply_rules(run_rules=True)
+
+    def _apply_rules(self, *, run_rules: bool) -> bool:
+        before = self.estimated_tokens()
+        original = self.context()
+        if run_rules:
+            self._deduplicate()
+        dropped = self._enforce_hard_limit()
+        after = self.estimated_tokens()
+        changed = self.context() != original
+        # Only real content reduction counts, never threshold crossings or no-ops.
+        if changed:
+            self.compressed = True
+            self.compression_count += 1
+        self.last_compression = {
+            "rules_attempted": run_rules,
+            "changed": changed,
+            "before_tokens": before,
+            "after_tokens": after,
+            "tokens_saved": max(0, before - after),
+            "hard_limit_dropped": dropped,
         }
-        for name, limit in limits.items():
-            if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-                raise ValueError(f"{name} compression limit must be a positive integer")
-            values = getattr(self, name)
-            setattr(self, name, values[-limit:])
-        # Keep complete claims: character truncation can remove qualifications.
-        self.compressed = True
-        self.compression_count += 1
-        return True
+        return changed
+
+    def budget_status(self) -> dict[str, Any]:
+        """Expose a pending semantic step without claiming the budget was met."""
+        tokens = self.estimated_tokens()
+        over = tokens > self.compression_token_threshold
+        protected = self._protected_fact_indexes() if self.mode != "off" else set()
+        candidate_ids = [fact["id"] for index, fact in enumerate(self.verified_facts)
+                         if index not in protected and isinstance(fact.get("id"), str)]
+        if self.mode != "compressed":
+            status = "disabled"
+        elif not over:
+            status = "within_budget"
+        elif candidate_ids:
+            status = "needs_semantic_compression"
+        else:
+            status = "no_eligible_facts"
+        return {
+            "estimated_tokens": tokens,
+            "token_budget": self.compression_token_threshold,
+            "estimator": "ascii4_nonascii1",
+            "over_budget": over,
+            "excess_tokens": max(0, tokens - self.compression_token_threshold),
+            "status": status,
+            "protected_fact_count": len(protected),
+            "semantic_candidate_ids": candidate_ids if over and self.mode == "compressed" else [],
+        }
 
     def to_dict(self) -> dict[str, Any]:
         # Legacy Python attribute names remain for caller compatibility; the wire
@@ -329,18 +412,26 @@ class ResearchMemory:
         active = {("papers" if key == "confirmed_papers" else key): value.pop(key)
                   for key in _LIST_FIELDS if key != "verified_facts"}
         facts = value.pop("verified_facts")
-        return {"schema_version": 2, **value, "active": active, "facts": facts}
+        return {"schema_version": 2, **value, "active": active, "facts": facts,
+                "budget": self.budget_status()}
 
     def context(self) -> dict[str, Any]:
+        """Prompt content only; lifecycle metadata stays in the saved memory/trace."""
         if self.mode == "off":
             return {}
-        value = self.to_dict()
-        return deepcopy({key: value[key] for key in ("active", "facts", "summary")})
+        active = {("papers" if name == "confirmed_papers" else name): getattr(self, name)
+                  for name in _LIST_FIELDS if name != "verified_facts"}
+        facts = [{key: value for key, value in fact.items()
+                  if key not in {"id", "created_turn", "last_used_turn"}}
+                 for fact in self.verified_facts]
+        return deepcopy({"active": active, "facts": facts, "summary": self.summary})
 
     def estimated_tokens(self) -> int:
+        """Heuristic for the JSON actually supplied to NLU/Guardrails, not a tokenizer."""
         if self.mode == "off":
             return 0
         serialized = json.dumps(
-            self.to_dict(), ensure_ascii=False, sort_keys=True, default=str
+            self.context(), ensure_ascii=False, sort_keys=True, default=str
         )
-        return max(1, (len(serialized) + 3) // 4)
+        ascii_chars = sum(ord(char) < 128 for char in serialized)
+        return max(1, (ascii_chars + 3) // 4 + len(serialized) - ascii_chars)

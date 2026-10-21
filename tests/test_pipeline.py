@@ -202,7 +202,8 @@ def test_memory_modes_and_compression_preserve_keys():
         evidence=[EVIDENCE],
         citations=["c1"],
     )
-    assert compressed.compressed is True
+    assert compressed.compressed is False
+    assert compressed.last_compression["rules_attempted"] is True
     assert compressed.entities == ["entity"]
     assert compressed.constraints == ["recent"]
     assert compressed.citations == ["c1"]

@@ -312,42 +312,34 @@ class TestResearchMemory:
 
         assert below.compressed is False
         assert below.compression_count == 0
-        assert above.compressed is True
-        assert above.compression_count == 1
+        assert above.last_compression["rules_attempted"] is True
+        assert above.compressed is False
+        assert above.compression_count == 0
+        assert above.budget_status()["over_budget"] is True
 
-    def test_explicit_compression_bounds_every_field_and_preserves_recent_keys(self):
+    def test_explicit_compression_deduplicates_without_discarding_unique_items(self):
         memory = ResearchMemory(
             "compressed",
-            confirmed_papers=[
-                {"paper_id": f"p{i}", "title": f"Paper {i}"} for i in range(3)
-            ],
-            entities=[f"entity {i}" for i in range(3)],
-            constraints=[f"constraint {i}" for i in range(3)],
-            comparison_targets=[f"target {i}" for i in range(3)],
-            unresolved_questions=[f"question {i}" for i in range(3)],
-            citations=[f"c{i}" for i in range(3)],
-            verified_facts=[
-                {"chunk_id": f"c{i}", "excerpt": "x" * 300} for i in range(3)
-            ],
+            entities=["a", "b", "a"],
+            constraints=["condition X", "condition X"],
+            confirmed_papers=[{"paper_id": "p1", "title": "Paper One"}] * 2,
+            comparison_targets=["Paper One", "Paper One"],
+            unresolved_questions=["why?", "why?"],
+            citations=["c1", "c1"],
+            verified_facts=[{"chunk_id": "c1", "excerpt": "x" * 300}] * 2,
         )
-
-        changed = memory.compress(
-            max_papers=2,
-            max_entities=2,
-            max_constraints=2,
-            max_comparison_targets=2,
-            max_unresolved=2,
-            max_citations=2,
-            max_facts=2,
-        )
-
-        assert changed is True
-        assert memory.entities == ["entity 1", "entity 2"]
-        assert memory.constraints == ["constraint 1", "constraint 2"]
-        assert memory.confirmed_papers[-1]["paper_id"] == "p2"
-        assert memory.citations == ["c1", "c2"]
-        assert len(memory.verified_facts) == 2
-        assert all(len(fact["excerpt"]) == 300 for fact in memory.verified_facts)
+        assert memory.compress() is True
+        assert memory.entities == ["b", "a"]
+        assert memory.constraints == ["condition X"]
+        assert len(memory.confirmed_papers) == 1
+        assert memory.comparison_targets == ["Paper One"]
+        assert memory.unresolved_questions == ["why?"]
+        assert memory.citations == ["c1"]
+        assert len(memory.verified_facts) == 1
+        assert len(memory.verified_facts[0]["excerpt"]) == 300
+        assert memory.compression_count == 1
+        assert memory.compress() is False
+        assert memory.compression_count == 1
 
     def test_hard_limit_prevents_unbounded_uncompressed_lists(self):
         memory = ResearchMemory("on", hard_item_limit=2)

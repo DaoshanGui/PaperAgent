@@ -118,7 +118,8 @@ def test_rule_compression_preserves_complete_claims_and_source_links():
     memory = ResearchMemory("compressed", compression_token_threshold=1)
     text = "A long result " * 40 + "only under condition X [p1/c1]"
     result = update(memory, generated(text))
-    assert result["compressed"] is True
+    assert result["compressed"] is False
+    assert result["budget"]["status"] == "no_eligible_facts"
     assert result["facts"][0]["text"] == text
     assert result["facts"][0]["source_chunk_ids"] == ["c1"]
     assert result["summary"] == []
