@@ -17,6 +17,7 @@ from retrieval.dense_index import build_dense_index, search_dense
 from retrieval.hybrid_search import HybridSearcher
 from retrieval.manifest import build_manifest, write_manifest
 from retrieval.sparse_index import build_bm25_index
+from tests.grounding_helpers import supported_audit
 
 EVIDENCE = {
     "chunk_id": "c1",
@@ -128,6 +129,7 @@ def _standard_client(**overrides: Any) -> ScriptedClient:
         "NLU": _nlu(),
         "Reflect": _reflect(),
         "Generate": "The method is supported [p1/c1]",
+        "Grounding": supported_audit("The method is supported [p1/c1]"),
     }
     responses.update(overrides)
     return ScriptedClient(responses)
@@ -167,6 +169,7 @@ def test_two_turns_use_token_deltas_and_prior_history() -> None:
         Guardrails=[_allow(), _allow()],
         NLU=[_nlu(), _nlu("method details")],
         Reflect=[_reflect(), _reflect()],
+        Grounding=[supported_audit("First answer [p1/c1]"), supported_audit("Second answer [p1/c1]")],
         Generate=[
             "First answer [p1/c1]",
             "Second answer [p1/c1]",
@@ -390,6 +393,7 @@ def test_small_real_index_pipeline_smoke(tmp_path, monkeypatch) -> None:
             "Guardrails": _allow(),
             "NLU": _nlu("policy"),
             "Reflect": _reflect(),
+            "Grounding": supported_audit(f"Policy evidence is present [{first['paper_id']}/{first['chunk_id']}]"),
             "Generate": (
                 f"Policy evidence is present [{first['paper_id']}/{first['chunk_id']}]"
             ),

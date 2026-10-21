@@ -61,3 +61,19 @@ def test_retrieve_invalid_id_and_context(monkeypatch, tmp_path):
     assert searcher.retrieve("missing") is None
     with pytest.raises(ValueError):
         searcher.retrieve("missing", -1)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('dense_top_k', 99), ('sparse_top_k', 99), ('rrf_k', 30),
+    ('rerank_top_n', 40), ('result_top_k', 9), ('random_seed', 123),
+    ('max_second_retrievals', 2), ('batch_size', 4),
+])
+def test_searcher_cache_uses_complete_configuration(tmp_path, field, value):
+    from dataclasses import replace
+
+    config = RetrievalConfig(corpus_dir=tmp_path)
+    original = hybrid_module.get_searcher(config)
+    changed = hybrid_module.get_searcher(replace(config, **{field: value}))
+    assert changed is not original
+    assert getattr(changed.config, field) == value
+    assert hybrid_module.get_searcher(replace(config)) is original

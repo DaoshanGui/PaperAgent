@@ -8,6 +8,7 @@ from nano_claude import cmd_clear, cmd_config, cmd_load, cmd_save, handle_slash,
 from pipeline.trace import TurnTrace
 from research_cli import corpus_payload, memory_payload, trace_payload
 from retrieval.chunking import write_chunks
+from tests.grounding_helpers import supported_audit
 
 EVIDENCE = {
     "chunk_id": "c1",
@@ -49,6 +50,7 @@ class ScriptedClient:
                 )
             ],
             "Generate": ["The method is supported [p1/c1]"],
+            "Grounding": [supported_audit("The method is supported [p1/c1]")],
         }
         self.input_tokens = 0
         self.output_tokens = 0
@@ -217,8 +219,8 @@ def test_mock_provider_repl_runs_pipeline_without_double_counting_tokens(
     output = capsys.readouterr().out
     assert "The method is supported [p1/c1]" in output
     assert state.turn_count == 1
-    assert state.total_input_tokens == client.input_tokens == 40
-    assert state.total_output_tokens == client.output_tokens == 16
+    assert state.total_input_tokens == client.input_tokens == 50
+    assert state.total_output_tokens == client.output_tokens == 20
     assert len(state.turn_traces) == 1
     assert state.citations == ["c1"]
 
@@ -294,3 +296,61 @@ def test_help_documents_research_commands(capsys) -> None:
     assert "/trace [id]" in output
     assert "/corpus" in output
     assert "/memory [mode]" in output
+
+
+def test_saved_traces_restore_and_replace_previous_session(tmp_path):
+    path = tmp_path / 'session.json'
+    source = AgentState(turn_traces=[_complete_trace(0), _complete_trace(1)])
+    source.turn_traces[1].stages[2].status = 'error'
+    source.turn_traces[1].stages[2].error = 'retrieval failed'
+    cmd_save(str(path), source, {})
+    restored = AgentState(turn_traces=[_complete_trace(99)])
+    cmd_load(str(path), restored, {})
+    assert [trace.to_dict() for trace in restored.turn_traces] == [
+        trace.to_dict() for trace in source.turn_traces
+    ]
+    assert trace_payload(restored, 'turn-1')['stages'][2]['error'] == 'retrieval failed'
+    path.write_text(json.dumps({'messages': [], 'turn_count': 4}))
+    cmd_load(str(path), restored, {})
+    assert restored.turn_traces == []
+
+
+def test_invalid_saved_trace_does_not_replace_active_session(tmp_path, capsys):
+    path = tmp_path / 'bad-session.json'
+    path.write_text(json.dumps({'messages': [], 'turn_traces': [{'stages': [None]}]}))
+    state = AgentState(messages=[{'role': 'user', 'content': 'keep'}],
+                       turn_traces=[_complete_trace(0)])
+    cmd_load(str(path), state, {})
+    assert state.messages[0]['content'] == 'keep'
+    assert len(state.turn_traces) == 1
+    assert 'Invalid session traces' in capsys.readouterr().err
+
+
+def test_repl_applies_model_and_config_changes_to_next_request(monkeypatch):
+    import pytest
+
+    from providers import AssistantTurn
+
+    monkeypatch.setattr('nano_claude.setup_readline', lambda _: None)
+    monkeypatch.setattr('config.save_config', lambda _: None)
+    commands = iter(['hello', '/model custom/second', '/config max_tokens=99',
+                     'hello again', '/quit'])
+    monkeypatch.setattr('builtins.input', lambda _: next(commands))
+    calls = []
+
+    def stream(**kwargs):
+        calls.append(kwargs)
+        if 'Guardrails' in kwargs['system']:
+            text = json.dumps({'action': 'allow', 'reason': 'meta'})
+        else:
+            text = json.dumps({'intent': 'meta', 'standalone_query': 'hello',
+                               'resolved_references': [], 'needs_retrieval': False,
+                               'reason': 'meta', 'constraints': [], 'comparison_targets': []})
+        yield AssistantTurn(text, [], 1, 1)
+
+    monkeypatch.setattr('pipeline.client.stream', stream)
+    with pytest.raises(SystemExit):
+        repl({'model': 'custom/first', 'max_tokens': 1000, 'research_mode': True},
+             research_searcher=FakeSearcher())
+    assert [call['model'] for call in calls] == ['custom/first'] * 2 + ['custom/second'] * 2
+    assert [call['config']['max_tokens'] for call in calls] == [1000, 1000, 99, 99]

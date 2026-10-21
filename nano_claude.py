@@ -40,6 +40,7 @@ import json
 import os
 import readline
 import sys
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -273,6 +274,7 @@ def cmd_save(args: str, state, _config) -> bool:
         "citations": state.citations,
         "research_memory": state.research_memory,
         "memory_mode": state.memory_mode,
+        "turn_traces": [trace.to_dict() for trace in state.turn_traces],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, default=str))
@@ -297,6 +299,15 @@ def cmd_load(args: str, state, _config) -> bool:
         err(f"File not found: {path}")
         return True
     data = json.loads(path.read_text())
+    from pipeline.trace import TurnTrace
+    try:
+        traces = data.get("turn_traces", [])
+        if not isinstance(traces, list):
+            raise TypeError("turn_traces must be a list")
+        restored_traces = [TurnTrace.from_dict(value) for value in traces]
+    except (TypeError, ValueError, KeyError) as exc:
+        err(f"Invalid session traces: {exc}")
+        return True
     state.messages = data.get("messages", [])
     state.turn_count = data.get("turn_count", 0)
     state.total_input_tokens = data.get("total_input_tokens", 0)
@@ -307,6 +318,7 @@ def cmd_load(args: str, state, _config) -> bool:
     state.research_memory = dict(data.get("research_memory", {}) or {})
     memory_mode = data.get("memory_mode", "compressed")
     state.memory_mode = memory_mode if memory_mode in {"off", "on", "compressed"} else "compressed"
+    state.turn_traces = restored_traces
     ok(f"Session loaded from {path} ({len(state.messages)} messages)")
     return True
 
@@ -489,6 +501,7 @@ def repl(
     verbose = config.get("verbose", False)
     research_mode = config.get("research_mode", True)
     research_pipeline: Any = None
+    research_config = deepcopy(config)
     if research_mode:
         from pipeline.client import NativeProviderClient
         from pipeline.orchestrator import ResearchPipeline
@@ -514,10 +527,17 @@ def repl(
         print()
 
     def run_query(user_input: str):
-        nonlocal verbose
+        nonlocal verbose, research_pipeline, research_config
         verbose = config.get("verbose", False)
 
         if research_pipeline is not None:
+            if config != research_config:
+                research_pipeline = ResearchPipeline(
+                    config,
+                    client=research_client_override or NativeProviderClient(config),
+                    searcher=research_searcher,
+                )
+                research_config = deepcopy(config)
             result = research_pipeline.run(user_input, state)
             print(clr("\n╭─ Research Agent ● ─────────────────────────", "dim"))
             print(result.answer)

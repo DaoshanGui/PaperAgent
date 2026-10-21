@@ -6,6 +6,7 @@ from agent import AgentState
 from pipeline.memory import ResearchMemory
 from pipeline.orchestrator import ResearchPipeline
 from pipeline.stages import NLUStage, validate_citations
+from tests.grounding_helpers import supported_audit
 
 EVIDENCE = {
     "chunk_id": "c1",
@@ -72,6 +73,7 @@ def standard_client(**overrides):
             }
         ),
         "Generate": "The method is supported [p1/c1]",
+        "Grounding": supported_audit("The method is supported [p1/c1]"),
     }
     values.update(overrides)
     return ScriptedClient(values)
@@ -220,3 +222,19 @@ def test_memory_context_contains_only_cited_facts():
     memory.update(user_message="method", nlu={}, evidence=[EVIDENCE], citations=["c1"])
     assert memory.context()["verified_facts"] == memory.verified_facts
     assert memory.context()["verified_facts"]
+
+
+def test_grounding_failure_refuses_without_committing_citations_to_memory():
+    client = standard_client(Grounding=json.dumps({
+        'action': 'answer', 'all_claims_covered': True,
+        'claims': [{'text': 'The method is supported [p1/c1]', 'supported': False}],
+    }))
+    state = AgentState(turn_count=4)
+    result = ResearchPipeline(client=client, searcher=FakeSearcher()).run('method', state)
+    assert result.action == 'refuse'
+    assert result.trace.status == 'degraded'
+    assert result.trace.turn_index == 4
+    assert state.research_memory['citations'] == []
+    assert state.research_memory['verified_facts'] == []
+    generated = next(stage for stage in result.trace.stages if stage.stage == 'Generate')
+    assert generated.output['grounding_validation']['valid'] is False

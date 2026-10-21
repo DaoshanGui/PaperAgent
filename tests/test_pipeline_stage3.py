@@ -7,6 +7,7 @@ import pytest
 
 from pipeline.memory import ResearchMemory
 from pipeline.stages import GenerateStage, MemoryStage, validate_citations
+from tests.grounding_helpers import supported_audit
 
 EVIDENCE = [
     {
@@ -163,7 +164,7 @@ class TestGenerateStage:
         assert result["citation_validation"]["valid"] is True
 
     def test_model_generation_is_evidence_only_and_uses_chinese_default(self):
-        client = ScriptedClient("该方法使用了证据 [p1/c1]")
+        client = ScriptedClient("该方法使用了证据 [p1/c1]", supported_audit("该方法使用了证据 [p1/c1]"))
 
         result = GenerateStage(client, max_evidence_chars=12).run(
             "请解释这个方法", nlu(), reflect(), EVIDENCE
@@ -181,6 +182,7 @@ class TestGenerateStage:
         client = ScriptedClient(
             "unsupported [p9/c9]",
             "supported [p1/c1]",
+            supported_audit("supported [p1/c1]"),
         )
 
         result = GenerateStage(client).run("question", nlu(), reflect(), EVIDENCE)
@@ -188,7 +190,7 @@ class TestGenerateStage:
         assert result["source"] == "model_repair"
         assert result["generation_attempts"] == 2
         assert result["citations"] == ["c1"]
-        assert len(client.calls) == 2
+        assert len(client.calls) == 3
         assert "unknown citations" in client.calls[1][1]
 
     def test_failed_repair_never_returns_the_unsupported_model_answer(self):
@@ -406,3 +408,60 @@ class TestMemoryStage:
                 generated={"citations": "c1"},
                 reflect={"action": "answer"},
             )
+
+
+@pytest.mark.parametrize('audit', [
+    {'action': 'answer', 'all_claims_covered': True,
+     'claims': [{'text': 'Accuracy is 99%. [p1/c1]', 'supported': False}]},
+    {'action': 'answer', 'all_claims_covered': False,
+     'claims': [{'text': 'Accuracy is 99%. [p1/c1]', 'supported': True}]},
+    {'action': 'answer', 'all_claims_covered': True, 'claims': []},
+    {'action': 'refuse', 'all_claims_covered': True, 'claims': []},
+])
+def test_grounding_rejects_unsupported_incomplete_or_refusal_answers(audit):
+    answer = 'Accuracy is 99%. [p1/c1]'
+    evidence = [{**EVIDENCE[0], 'text': 'Accuracy is 50%.'}]
+    assert validate_citations(answer, evidence)['valid']
+    result = GenerateStage(ScriptedClient(answer, json.dumps(audit))).run(
+        'What is the accuracy?', nlu(), reflect(), evidence,
+    )
+    assert result['fallback'] is True
+    assert not result['grounding_validation']['valid']
+    assert result['citations'] == []
+    assert '99%' not in result['answer']
+
+
+def test_grounding_detects_claim_without_its_own_citation():
+    answer = 'Accuracy is 50%. [p1/c1] It is best on every benchmark.'
+    audit = {'action': 'answer', 'all_claims_covered': True, 'claims': [
+        {'text': 'Accuracy is 50%. [p1/c1]', 'supported': True},
+        {'text': 'It is best on every benchmark.', 'supported': True},
+    ]}
+    result = GenerateStage(ScriptedClient(answer, json.dumps(audit))).run(
+        'question', nlu(), reflect(), EVIDENCE,
+    )
+    assert result['fallback']
+
+
+@pytest.mark.parametrize('audit_responses', [
+    [RuntimeError('audit unavailable')],
+    ['not json', 'still not json'],
+    [supported_audit('invented answer span [p1/c1]')] * 2,
+])
+def test_grounding_fails_closed_on_errors_and_invalid_spans(audit_responses):
+    client = ScriptedClient('Supported [p1/c1]', *audit_responses)
+    result = GenerateStage(client).run('question', nlu(), reflect(), EVIDENCE)
+    assert result['fallback']
+    assert 'error' in result['grounding_validation']
+    assert all(stage == 'Grounding' for stage, _ in client.calls[1:])
+
+
+def test_repaired_answer_still_requires_grounding():
+    answer = 'Unsupported assertion [p1/c1]'
+    audit = {'action': 'answer', 'all_claims_covered': True,
+             'claims': [{'text': answer, 'supported': False}]}
+    client = ScriptedClient('Unknown [p9/c9]', answer, json.dumps(audit))
+    result = GenerateStage(client).run('question', nlu(), reflect(), EVIDENCE)
+    assert result['fallback']
+    assert result['generation_attempts'] == 2
+    assert client.calls[-1][0] == 'Grounding'

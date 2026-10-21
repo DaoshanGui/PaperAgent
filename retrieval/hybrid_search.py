@@ -110,12 +110,12 @@ class HybridSearcher:
                 "context_chunk_ids": [chunk["chunk_id"] for chunk in neighbors]}
 
 
-_default_searchers: dict[tuple, HybridSearcher] = {}
+_default_searchers: dict[RetrievalConfig, HybridSearcher] = {}
 
 
 def get_searcher(config: RetrievalConfig | None = None) -> HybridSearcher:
     cfg = config or RetrievalConfig()
-    key = (str(cfg.corpus_dir), cfg.dense_model, cfg.reranker_model, cfg.device)
+    key = cfg
     if key not in _default_searchers:
         _default_searchers[key] = HybridSearcher(cfg)
     return _default_searchers[key]

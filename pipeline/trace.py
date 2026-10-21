@@ -5,12 +5,12 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Self
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def summarize(value: Any, limit: int = 500) -> str:
@@ -72,6 +72,19 @@ class TurnTrace:
     def __post_init__(self) -> None:
         if not self.turn_id:
             self.turn_id = f"turn-{self.turn_index:04d}-{uuid.uuid4().hex[:8]}"
+
+    @classmethod
+    def from_dict(cls, value: dict) -> Self:
+        """Restore a saved trace without sharing mutable state with another session."""
+        if not isinstance(value, dict) or not isinstance(value.get("stages"), list):
+            raise TypeError("turn trace must be an object with a stages list")
+        payload = dict(value)
+        stages = []
+        for stage in payload.pop("stages"):
+            if not isinstance(stage, dict):
+                raise TypeError("stage trace must be an object")
+            stages.append(StageTrace(**stage))
+        return cls(**payload, stages=stages)
 
     def record(self, stage: str, input: Any, output: Any,
                duration_ms: float, **meta) -> StageTrace:

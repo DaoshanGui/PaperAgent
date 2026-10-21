@@ -264,7 +264,7 @@ class ResearchPipeline:
     def run(self, user_message: str, state: AgentState) -> PipelineResult:
         if not isinstance(user_message, str):
             raise TypeError("user_message must be a string")
-        trace = TurnTrace(len(state.turn_traces), user_message)
+        trace = TurnTrace(state.turn_count, user_message)
         history = list(state.messages)
         token_before = (
             int(getattr(self.client, "input_tokens", 0) or 0),
