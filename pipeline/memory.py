@@ -90,6 +90,7 @@ class ResearchMemory:
     hard_item_limit: int = 1024
     recent_fact_limit: int = 4
     last_compression: dict[str, Any] = field(default_factory=dict)
+    last_semantic_compression: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.mode not in MEMORY_MODES:
@@ -102,8 +103,9 @@ class ResearchMemory:
             raise ValueError("update_count must be a non-negative integer")
         if not isinstance(self.compression_count, int) or self.compression_count < 0:
             raise ValueError("compression_count must be a non-negative integer")
-        if not isinstance(self.last_compression, dict):
-            raise TypeError("last_compression must be a dict")
+        for name in ("last_compression", "last_semantic_compression"):
+            if not isinstance(getattr(self, name), dict):
+                raise TypeError(f"{name} must be a dict")
         for name in (*_LIST_FIELDS, "summary"):
             if not isinstance(getattr(self, name), list):
                 raise TypeError(f"{name} must be a list")
@@ -379,18 +381,42 @@ class ResearchMemory:
         }
         return changed
 
+    def semantic_candidates(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return only sourced, audited history; legacy excerpts cannot be upgraded."""
+        protected = self._protected_fact_indexes()
+
+        def sourced(item: Mapping[str, Any]) -> bool:
+            return (isinstance(item.get("id"), str) and bool(item["id"])
+                    and isinstance(item.get("text"), str) and bool(item["text"].strip())
+                    and all(isinstance(item.get(key), list) and item[key]
+                            and all(isinstance(value, str) and value for value in item[key])
+                            for key in ("source_chunk_ids", "source_paper_ids")))
+
+        facts = [fact for index, fact in enumerate(self.verified_facts)
+                 if index not in protected and fact.get("kind") == "audited_claim"
+                 and sourced(fact)]
+        current = set(self.citations)
+        summaries = [item for item in self.summary
+                     if item.get("kind") == "semantic_summary" and sourced(item)
+                     and not current.intersection(item["source_chunk_ids"])
+                     and isinstance(item.get("source_fact_ids"), list)
+                     and item["source_fact_ids"]
+                     and all(isinstance(value, str) and value for value in item["source_fact_ids"])]
+        return facts, summaries
+
     def budget_status(self) -> dict[str, Any]:
         """Expose a pending semantic step without claiming the budget was met."""
         tokens = self.estimated_tokens()
         over = tokens > self.compression_token_threshold
         protected = self._protected_fact_indexes() if self.mode != "off" else set()
-        candidate_ids = [fact["id"] for index, fact in enumerate(self.verified_facts)
-                         if index not in protected and isinstance(fact.get("id"), str)]
+        facts, summaries = self.semantic_candidates()
+        candidate_ids = [fact["id"] for fact in facts]
+        summary_ids = [item["id"] for item in summaries]
         if self.mode != "compressed":
             status = "disabled"
         elif not over:
             status = "within_budget"
-        elif candidate_ids:
+        elif candidate_ids or summary_ids:
             status = "needs_semantic_compression"
         else:
             status = "no_eligible_facts"
@@ -403,6 +429,7 @@ class ResearchMemory:
             "status": status,
             "protected_fact_count": len(protected),
             "semantic_candidate_ids": candidate_ids if over and self.mode == "compressed" else [],
+            "semantic_summary_ids": summary_ids if over and self.mode == "compressed" else [],
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -424,7 +451,10 @@ class ResearchMemory:
         facts = [{key: value for key, value in fact.items()
                   if key not in {"id", "created_turn", "last_used_turn"}}
                  for fact in self.verified_facts]
-        return deepcopy({"active": active, "facts": facts, "summary": self.summary})
+        summaries = [{key: value for key, value in item.items()
+                      if key not in {"id", "created_turn", "source_fact_ids", "input_summary_ids"}}
+                     for item in self.summary]
+        return deepcopy({"active": active, "facts": facts, "summary": summaries})
 
     def estimated_tokens(self) -> int:
         """Heuristic for the JSON actually supplied to NLU/Guardrails, not a tokenizer."""

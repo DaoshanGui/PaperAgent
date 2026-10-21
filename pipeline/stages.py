@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pipeline.memory import ResearchMemory
+from pipeline.memory_compression import SemanticMemoryCompressor
 from pipeline.trace import Timer, TurnTrace
 
 REFLECT_ACTIONS = frozenset({"answer", "retrieve_again", "clarify", "refuse"})
@@ -1233,7 +1234,9 @@ class GenerateStage:
 
 @dataclass
 class MemoryStage:
-    """Apply an evidence-only domain-memory update after generation."""
+    """Update memory, then optionally compress older history with the same provider."""
+
+    client: CompletionClient | None = None
 
     def run(
         self,
@@ -1262,4 +1265,5 @@ class MemoryStage:
             generated=generated,
             turn_number=turn_number,
         )
+        SemanticMemoryCompressor(self.client).run(memory, turn_number=turn_number)
         return memory.to_dict()

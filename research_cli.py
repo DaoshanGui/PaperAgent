@@ -159,6 +159,7 @@ def memory_payload(state: Any) -> dict[str, Any]:
         "compression_count": memory.compression_count,
         "budget": memory.budget_status(),
         "last_compression": dict(memory.last_compression),
+        "last_semantic_compression": dict(memory.last_semantic_compression),
         "memory": value,
         "error": None,
     }

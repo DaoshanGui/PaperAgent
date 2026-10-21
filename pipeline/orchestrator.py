@@ -147,7 +147,7 @@ class ResearchPipeline:
             max_second_retrievals=self.config.max_second_retrievals,
         )
         self.generate = GenerateStage(client)
-        self.memory_stage = MemoryStage()
+        self.memory_stage = MemoryStage(client)
 
     @classmethod
     def with_native_provider(

@@ -1,0 +1,144 @@
+{
+  "model": "deepseek-flash",
+  "synthetic_inputs": true,
+  "applied": true,
+  "semantic": {
+    "status": "applied",
+    "reason": "validated",
+    "calls": 2,
+    "before_tokens": 467,
+    "after_tokens": 381,
+    "tokens_saved": 86,
+    "input_ids": [
+      "fact:f0",
+      "fact:f1",
+      "fact:f2",
+      "fact:f3"
+    ],
+    "input_tokens": 1296,
+    "output_tokens": 287,
+    "last_attempt": {
+      "fingerprint": "b3ed010edbd181f4e9da26db1409466bf31f45892d78ff79c45fa7efb17d6493",
+      "update_count": 6
+    },
+    "summary_ids": [
+      "s-d803291688aa8848",
+      "s-9fe460997591bbde",
+      "s-4b538b6cb5d2c3b5",
+      "s-e1803270027c219e"
+    ],
+    "elapsed_ms": 2863.5
+  },
+  "budget": {
+    "estimated_tokens": 381,
+    "token_budget": 350,
+    "estimator": "ascii4_nonascii1",
+    "over_budget": true,
+    "excess_tokens": 31,
+    "status": "needs_semantic_compression",
+    "protected_fact_count": 2,
+    "semantic_candidate_ids": [],
+    "semantic_summary_ids": [
+      "s-d803291688aa8848",
+      "s-9fe460997591bbde",
+      "s-4b538b6cb5d2c3b5",
+      "s-e1803270027c219e"
+    ]
+  },
+  "summaries": [
+    {
+      "id": "s-d803291688aa8848",
+      "text": "Paper A reports 82% accuracy on balanced English benchmark X only, with no clinical-performance claim.",
+      "kind": "semantic_summary",
+      "source_fact_ids": [
+        "f0"
+      ],
+      "source_chunk_ids": [
+        "c0"
+      ],
+      "source_paper_ids": [
+        "synthetic-paper"
+      ],
+      "created_turn": 6,
+      "input_summary_ids": []
+    },
+    {
+      "id": "s-9fe460997591bbde",
+      "text": "Paper A reports CPU latency of 120 ms at batch size one; GPU latency is not reported and remains unknown.",
+      "kind": "semantic_summary",
+      "source_fact_ids": [
+        "f1"
+      ],
+      "source_chunk_ids": [
+        "c1"
+      ],
+      "source_paper_ids": [
+        "synthetic-paper"
+      ],
+      "created_turn": 6,
+      "input_summary_ids": []
+    },
+    {
+      "id": "s-4b538b6cb5d2c3b5",
+      "text": "Paper B reports 79% accuracy on the same balanced English benchmark X; Paper B reports no latency measurement, so its latency is unknown.",
+      "kind": "semantic_summary",
+      "source_fact_ids": [
+        "f2"
+      ],
+      "source_chunk_ids": [
+        "c2"
+      ],
+      "source_paper_ids": [
+        "synthetic-paper"
+      ],
+      "created_turn": 6,
+      "input_summary_ids": []
+    },
+    {
+      "id": "s-e1803270027c219e",
+      "text": "On benchmark X, Paper A's accuracy exceeds Paper B's (82% vs 79%); latency cannot be compared because Paper B has no latency measurement, and this does not establish clinical performance or latency superiority.",
+      "kind": "semantic_summary",
+      "source_fact_ids": [
+        "f3"
+      ],
+      "source_chunk_ids": [
+        "c3"
+      ],
+      "source_paper_ids": [
+        "synthetic-paper"
+      ],
+      "created_turn": 6,
+      "input_summary_ids": []
+    }
+  ],
+  "protected_fact_ids": [
+    "f4",
+    "f5"
+  ],
+  "sample_inputs": [
+    {
+      "id": "f0",
+      "text": "Paper A reports 82% accuracy on the balanced English benchmark X. This measurement applies only to benchmark X, which is balanced and in English. The reported value is eighty-two percent. The paper makes no claim about clinical performance."
+    },
+    {
+      "id": "f1",
+      "text": "Paper A reports CPU latency of 120 milliseconds at batch size one. This is a CPU measurement, obtained with a batch consisting of a single item. It does not report GPU latency, so GPU latency remains unknown."
+    },
+    {
+      "id": "f2",
+      "text": "Paper B reports 79% accuracy on the same balanced English benchmark X. The seventy-nine percent result applies to that English benchmark. Paper B reports no latency measurement, and its latency is therefore unknown."
+    },
+    {
+      "id": "f3",
+      "text": "On benchmark X, Paper A has higher reported accuracy than Paper B, 82% versus 79%. Their latency cannot be compared because Paper B has no latency measurement. The accuracy comparison does not establish clinical performance or latency superiority."
+    },
+    {
+      "id": "f4",
+      "text": "The current task is to compare reproducibility; no new experiment has been run."
+    },
+    {
+      "id": "f5",
+      "text": "The user asks to retain the benchmark restriction when comparing results."
+    }
+  ]
+}
