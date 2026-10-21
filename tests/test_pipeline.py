@@ -127,7 +127,7 @@ def test_seven_stage_pipeline_trace_citations_and_memory():
     ]
     assert all(stage.started_at and stage.ended_at for stage in result.trace.stages)
     assert state.citations == ["c1"]
-    assert state.research_memory["confirmed_papers"] == [
+    assert state.research_memory["active"]["papers"] == [
         {"paper_id": "p1", "title": "Paper One"}
     ]
 
@@ -214,14 +214,14 @@ def test_generation_refusal_overrides_provisional_answer_and_memory():
     result = ResearchPipeline(client=client, searcher=FakeSearcher()).run("method", state)
     assert result.action == "refuse"
     assert result.citations == []
-    assert "method" in state.research_memory["unresolved_questions"]
+    assert "method" in state.research_memory["active"]["unresolved_questions"]
 
 
 def test_memory_context_contains_only_cited_facts():
     memory = ResearchMemory(mode="on")
     memory.update(user_message="method", nlu={}, evidence=[EVIDENCE], citations=["c1"])
-    assert memory.context()["verified_facts"] == memory.verified_facts
-    assert memory.context()["verified_facts"]
+    assert memory.context()["facts"] == memory.verified_facts
+    assert memory.context()["facts"] == []
 
 
 def test_grounding_failure_refuses_without_committing_citations_to_memory():
@@ -234,7 +234,7 @@ def test_grounding_failure_refuses_without_committing_citations_to_memory():
     assert result.action == 'refuse'
     assert result.trace.status == 'degraded'
     assert result.trace.turn_index == 4
-    assert state.research_memory['citations'] == []
-    assert state.research_memory['verified_facts'] == []
+    assert state.research_memory["active"]["citations"] == []
+    assert state.research_memory['facts'] == []
     generated = next(stage for stage in result.trace.stages if stage.stage == 'Generate')
     assert generated.output['grounding_validation']['valid'] is False

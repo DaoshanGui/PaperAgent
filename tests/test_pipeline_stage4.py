@@ -152,7 +152,11 @@ def test_mock_e2e_updates_all_state_and_exact_stage_order() -> None:
     assert state.retrieval_state["final_query"] == "method"
     assert state.retrieval_state["attempts"][0]["candidate_ids"] == ["c1"]
     assert state.retrieval_state["attempts"][0]["evidence_ids"] == ["c1"]
-    assert state.research_memory["citations"] == ["c1"]
+    assert state.research_memory["active"]["citations"] == ["c1"]
+    fact = state.research_memory["facts"][0]
+    assert fact["text"] == result.answer
+    assert fact["created_turn"] == fact["last_used_turn"] == 1
+    assert state.research_memory["summary"] == []
     assert state.messages[-2:] == [
         {"role": "user", "content": "Explain the method"},
         {"role": "assistant", "content": result.answer},
@@ -299,7 +303,7 @@ def test_invalid_persisted_memory_is_reset_and_traced() -> None:
     assert memory_trace.status == "degraded"
     assert memory_trace.meta["recovered_from_invalid_state"] is True
     assert "Invalid research memory was reset" in (memory_trace.error or "")
-    assert state.research_memory["confirmed_papers"] == [
+    assert state.research_memory["active"]["papers"] == [
         {"paper_id": "p1", "title": "Paper One"}
     ]
     assert state.memory_mode == "compressed"
@@ -410,4 +414,4 @@ def test_small_real_index_pipeline_smoke(tmp_path, monkeypatch) -> None:
     assert result.trace.status == "ok"
     assert result.citations == [first["chunk_id"]]
     assert state.retrieval_state["attempts"][0]["candidate_ids"]
-    assert state.research_memory["verified_facts"][0]["chunk_id"] == first["chunk_id"]
+    assert state.research_memory["facts"][0]["source_chunk_ids"] == [first["chunk_id"]]

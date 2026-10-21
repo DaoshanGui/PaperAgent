@@ -374,6 +374,7 @@ class ResearchPipeline:
                 generated=generated,
                 reflect=memory_reflection,
                 traceable_context=history,
+                turn_number=state.turn_count + 1,
             ),
             memory.to_dict(),
         )

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -80,6 +82,7 @@ class ResearchMemory:
     unresolved_questions: list[str] = field(default_factory=list)
     citations: list[str] = field(default_factory=list)
     verified_facts: list[dict[str, Any]] = field(default_factory=list)
+    summary: list[dict[str, Any]] = field(default_factory=list)
     compressed: bool = False
     update_count: int = 0
     compression_count: int = 0
@@ -97,7 +100,7 @@ class ResearchMemory:
             raise ValueError("update_count must be a non-negative integer")
         if not isinstance(self.compression_count, int) or self.compression_count < 0:
             raise ValueError("compression_count must be a non-negative integer")
-        for name in _LIST_FIELDS:
+        for name in (*_LIST_FIELDS, "summary"):
             if not isinstance(getattr(self, name), list):
                 raise TypeError(f"{name} must be a list")
 
@@ -109,7 +112,31 @@ class ResearchMemory:
     ) -> ResearchMemory:
         if value is not None and not isinstance(value, Mapping):
             raise TypeError("memory value must be a mapping or None")
-        payload = dict(value or {})
+        payload = deepcopy(dict(value or {}))
+        if "schema_version" in payload and payload["schema_version"] != 2:
+            raise ValueError("unsupported memory schema_version")
+        if payload.get("schema_version") == 2 and not all(
+            name in payload for name in ("active", "facts", "summary")
+        ):
+            raise ValueError("memory v2 requires active, facts and summary")
+        if "active" in payload:
+            active = payload.pop("active")
+            if not isinstance(active, Mapping):
+                raise TypeError("active must be a mapping")
+            for name in _LIST_FIELDS:
+                if name != "verified_facts":
+                    payload[name] = active.get("papers" if name == "confirmed_papers" else name, [])
+            payload["verified_facts"] = payload.pop("facts", [])
+        elif isinstance(payload.get("verified_facts"), list):
+            # Old excerpts are not audited answer claims. Preserve their provenance.
+            payload["verified_facts"] = [
+                {"id": "legacy-" + hashlib.sha256(_marker(item).encode()).hexdigest()[:16],
+                 "text": item.get("excerpt", ""), "kind": "legacy_excerpt",
+                 "source_chunk_ids": [item["chunk_id"]] if item.get("chunk_id") else [],
+                 "source_paper_ids": [item["paper_id"]] if item.get("paper_id") else [],
+                 "created_turn": None, "last_used_turn": None}
+                for item in payload["verified_facts"] if isinstance(item, Mapping)
+            ]
         payload["mode"] = mode
         allowed = set(cls.__dataclass_fields__)
         return cls(**{key: item for key, item in payload.items() if key in allowed})
@@ -145,6 +172,8 @@ class ResearchMemory:
         citations: Sequence[str],
         unresolved: bool = False,
         traceable_context: Sequence[Any] = (),
+        generated: Mapping[str, Any] | None = None,
+        turn_number: int | None = None,
     ) -> None:
         """Update from traceable NLU values and evidence actually cited by generation."""
         if self.mode == "off":
@@ -178,34 +207,27 @@ class ResearchMemory:
         source = _normalize(
             json.dumps(source_payload, ensure_ascii=False, sort_keys=True, default=str)
         )
-        self.entities = _unique(
-            self.entities
-            + self._traceable_values(nlu.get("resolved_references", []), source)
-        )
-        self.constraints = _unique(
-            self.constraints
-            + self._traceable_values(nlu.get("constraints", []), source)
-        )
-        self.comparison_targets = _unique(
-            self.comparison_targets
-            + self._traceable_values(nlu.get("comparison_targets", []), source)
-        )
-        self.confirmed_papers = _unique(
-            self.confirmed_papers
-            + [{"paper_id": item["paper_id"], "title": item["title"]} for item in used]
-        )
-        self.citations = _unique(self.citations + valid_citations)
-        self.verified_facts = _unique(
-            self.verified_facts
-            + [
-                {
-                    "paper_id": item["paper_id"],
-                    "chunk_id": item["chunk_id"],
-                    "excerpt": " ".join(str(item["text"]).split())[:240],
-                }
-                for item in used
-            ]
-        )
+        # Reuse the existing intent classifier to reset focus on a new task.
+        # Historical claims remain available in facts, independently of active.
+        if nlu.get("intent") == "new_search":
+            for name in _LIST_FIELDS:
+                if name != "verified_facts":
+                    setattr(self, name, [])
+        # On follow-ups, omitted fields preserve the preceding focus.
+        for name, key in (("entities", "resolved_references"),
+                          ("constraints", "constraints"),
+                          ("comparison_targets", "comparison_targets")):
+            values = self._traceable_values(nlu.get(key, []), source)
+            if values:
+                setattr(self, name, values)
+        if used:
+            self.confirmed_papers = _unique(
+                [{"paper_id": item["paper_id"], "title": item["title"]} for item in used]
+            )
+            self.citations = valid_citations
+        if not unresolved:
+            self._record_claims(generated or {}, evidence_by_id, valid_citations,
+                                turn_number if turn_number is not None else self.update_count + 1)
         message = (user_message or "").strip()
         if unresolved and message:
             self.unresolved_questions = _unique(self.unresolved_questions + [message])
@@ -218,6 +240,45 @@ class ResearchMemory:
         self.update_count += 1
         self._enforce_hard_limit()
         self.maybe_compress()
+
+    def _record_claims(
+        self, generated: Mapping[str, Any], evidence: Mapping[str, Mapping[str, Any]],
+        citations: Sequence[str], turn: int,
+    ) -> None:
+        """Reuse the generation audit; never turn arbitrary evidence prefixes into facts."""
+        audit = generated.get("grounding_validation", {})
+        if not isinstance(audit, Mapping) or audit.get("valid") is not True:
+            return
+        if audit.get("action") != "answer" or audit.get("all_claims_covered") is not True:
+            return
+        answer = generated.get("answer", "")
+        claims = audit.get("claims", [])
+        if not isinstance(answer, str) or not isinstance(claims, list):
+            return
+        for claim in claims:
+            if not isinstance(claim, Mapping) or claim.get("supported") is not True:
+                continue
+            text = claim.get("text")
+            if not isinstance(text, str) or not text.strip() or text not in answer:
+                continue
+            refs = re.findall(r"\[([^\[\]/\s]+)/([^\[\]/\s]+)\]", text)
+            if not refs or any(chunk not in citations or chunk not in evidence
+                               or evidence[chunk]["paper_id"] != paper for paper, chunk in refs):
+                continue
+            chunks = sorted({chunk for _, chunk in refs})
+            fact_id = "f-" + hashlib.sha256(_marker([text, chunks]).encode()).hexdigest()[:16]
+            previous = next((f for f in self.verified_facts if f.get("id") == fact_id), None)
+            if previous is not None:
+                previous["last_used_turn"] = turn
+                self.verified_facts.remove(previous)
+                self.verified_facts.append(previous)
+            else:
+                self.verified_facts.append({
+                    "id": fact_id, "text": text, "kind": "audited_claim",
+                    "source_chunk_ids": chunks,
+                    "source_paper_ids": sorted({paper for paper, _ in refs}),
+                    "created_turn": turn, "last_used_turn": turn,
+                })
 
     def maybe_compress(self) -> bool:
         """Compress only when compressed mode exceeds its configured threshold."""
@@ -256,29 +317,25 @@ class ResearchMemory:
                 raise ValueError(f"{name} compression limit must be a positive integer")
             values = getattr(self, name)
             setattr(self, name, values[-limit:])
-        self.verified_facts = [
-            {**fact, "excerpt": str(fact.get("excerpt", ""))[:160]}
-            for fact in self.verified_facts
-        ]
+        # Keep complete claims: character truncation can remove qualifications.
         self.compressed = True
         self.compression_count += 1
         return True
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        # Legacy Python attribute names remain for caller compatibility; the wire
+        # format has one authoritative representation, shared by prompts and saves.
+        value = asdict(self)
+        active = {("papers" if key == "confirmed_papers" else key): value.pop(key)
+                  for key in _LIST_FIELDS if key != "verified_facts"}
+        facts = value.pop("verified_facts")
+        return {"schema_version": 2, **value, "active": active, "facts": facts}
 
     def context(self) -> dict[str, Any]:
         if self.mode == "off":
             return {}
-        return {
-            "confirmed_papers": [dict(item) for item in self.confirmed_papers],
-            "entities": list(self.entities),
-            "constraints": list(self.constraints),
-            "comparison_targets": list(self.comparison_targets),
-            "unresolved_questions": list(self.unresolved_questions),
-            "citations": list(self.citations),
-            "verified_facts": [dict(item) for item in self.verified_facts],
-        }
+        value = self.to_dict()
+        return deepcopy({key: value[key] for key in ("active", "facts", "summary")})
 
     def estimated_tokens(self) -> int:
         if self.mode == "off":

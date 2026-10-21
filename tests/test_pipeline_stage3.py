@@ -274,7 +274,7 @@ class TestResearchMemory:
         assert memory.comparison_targets == ["Paper One", "Paper Two"]
         assert memory.confirmed_papers == [{"paper_id": "p1", "title": "Paper One"}]
         assert memory.citations == ["c1"]
-        assert memory.verified_facts[0]["chunk_id"] == "c1"
+        assert memory.verified_facts == []  # Citations alone are not audited claims.
         assert memory.compressed is False
 
     def test_history_and_prior_memory_are_valid_traceability_sources(self):
@@ -347,7 +347,7 @@ class TestResearchMemory:
         assert memory.confirmed_papers[-1]["paper_id"] == "p2"
         assert memory.citations == ["c1", "c2"]
         assert len(memory.verified_facts) == 2
-        assert all(len(fact["excerpt"]) <= 160 for fact in memory.verified_facts)
+        assert all(len(fact["excerpt"]) == 300 for fact in memory.verified_facts)
 
     def test_hard_limit_prevents_unbounded_uncompressed_lists(self):
         memory = ResearchMemory("on", hard_item_limit=2)
@@ -394,9 +394,9 @@ class TestMemoryStage:
             reflect={"action": "answer"},
         )
 
-        assert first["unresolved_questions"] == ["Paper One limitation?"]
-        assert second["unresolved_questions"] == []
-        assert second["confirmed_papers"] == [{"paper_id": "p1", "title": "Paper One"}]
+        assert first["active"]["unresolved_questions"] == ["Paper One limitation?"]
+        assert second["active"]["unresolved_questions"] == []
+        assert second["active"]["papers"] == [{"paper_id": "p1", "title": "Paper One"}]
 
     def test_rejects_invalid_generated_citation_shape(self):
         with pytest.raises(TypeError, match="citations"):

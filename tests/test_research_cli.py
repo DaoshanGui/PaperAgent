@@ -174,7 +174,7 @@ def test_memory_payload_and_command_cover_all_modes(capsys) -> None:
 
     payload = memory_payload(state)
     assert payload["mode"] == "compressed"
-    assert payload["memory"]["entities"] == ["DQN"]
+    assert payload["memory"]["active"]["entities"] == ["DQN"]
     assert payload["update_count"] == 2
     assert payload["estimated_tokens"] > 0
 

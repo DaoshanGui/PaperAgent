@@ -376,9 +376,13 @@ def run_reflect_ablation(
 
 def _retained_memory_items(memory: Mapping[str, Any]) -> list[str]:
     values: list[str] = []
+    active = memory.get("active", memory)
+    for item in [*memory.get("facts", []), *memory.get("summary", [])]:
+        values.extend(item.get("source_chunk_ids", []))
+        values.extend(item.get("source_paper_ids", []))
     for field in ("entities", "constraints", "comparison_targets", "citations"):
-        values.extend(str(item) for item in memory.get(field, []))
-    for paper in memory.get("confirmed_papers", []):
+        values.extend(str(item) for item in active.get(field, []))
+    for paper in active.get("papers", active.get("confirmed_papers", [])):
         if isinstance(paper, Mapping):
             values.extend(
                 str(paper[key]) for key in ("paper_id", "title") if paper.get(key)

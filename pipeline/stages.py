@@ -1245,6 +1245,7 @@ class MemoryStage:
         generated: Mapping[str, Any],
         reflect: Mapping[str, Any],
         traceable_context: Sequence[Any] = (),
+        turn_number: int | None = None,
     ) -> dict[str, Any]:
         if not isinstance(memory, ResearchMemory):
             raise TypeError("memory must be a ResearchMemory instance")
@@ -1258,5 +1259,7 @@ class MemoryStage:
             citations=citations,
             unresolved=reflect.get("action") in {"clarify", "refuse"},
             traceable_context=traceable_context,
+            generated=generated,
+            turn_number=turn_number,
         )
         return memory.to_dict()
