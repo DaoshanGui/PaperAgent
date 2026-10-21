@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from agent import AgentState
+from eval.checkpoints import experiment_identity, fingerprint, prepare_run
 from eval.datasets import read_jsonl, validate_datasets, write_jsonl
 from eval.metrics import classification_accuracy
 from eval.run_evaluation import (
@@ -216,12 +217,16 @@ def dialogue(rows, mode, client, searcher, config, e_by_source):
     return predictions
 
 
-def execute_unit(unit, output, config, searcher, e_by_source):
+def execute_unit(unit, output, config, searcher, e_by_source, experiment_id=None):
     name, kind, rows, mode = unit
+    experiment_id = experiment_id or experiment_identity(config, MODEL_CONFIG)
+    unit_id = fingerprint([experiment_id, unit, e_by_source])
     target = output / "checkpoints" / f"{name}.json"
     if target.exists():
-        return json.loads(target.read_text())
-    client = CachedClient(output / "calls" / name)
+        checkpoint = json.loads(target.read_text())
+        if isinstance(checkpoint, dict) and checkpoint.get("unit_id") == unit_id:
+            return checkpoint["predictions"]
+    client = CachedClient(output / "calls" / unit_id)
     if kind in {"intent", "rewrite", "boundary"}:
         data = output / "inputs" / name
         filename = {"intent": "I", "rewrite": "M", "boundary": "B"}[kind]
@@ -283,7 +288,11 @@ def execute_unit(unit, output, config, searcher, e_by_source):
             )
         ]
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(predictions, ensure_ascii=False))
+    pending = target.with_suffix(".tmp")
+    pending.write_text(json.dumps({
+        "experiment_id": experiment_id, "unit_id": unit_id, "predictions": predictions,
+    }, ensure_ascii=False))
+    pending.replace(target)
     return predictions
 
 
@@ -303,6 +312,8 @@ def main():
     config = RetrievalConfig(
         cache_dir=Path(".cache/models"), batch_size=8, device=args.device
     )
+    experiment_id = experiment_identity(config, MODEL_CONFIG)
+    prepare_run(args.output_dir, experiment_id)
     searcher = CachedSearcher(config) if args.suite != "components" else None
     datasets = {
         n: read_jsonl(Path("eval/data") / f"{n}.jsonl")
@@ -347,7 +358,7 @@ def main():
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {
             pool.submit(
-                execute_unit, u, args.output_dir, config, searcher, e_by_source
+                execute_unit, u, args.output_dir, config, searcher, e_by_source, experiment_id
             ): u[0]
             for u in units
         }
@@ -358,7 +369,9 @@ def main():
     # Include completed suites when invoked separately, retaining one row per task/mode/id.
     all_rows = []
     for path in sorted((args.output_dir / "checkpoints").glob("*.json")):
-        all_rows.extend(json.loads(path.read_text()))
+        checkpoint = json.loads(path.read_text())
+        if isinstance(checkpoint, dict) and checkpoint.get("experiment_id") == experiment_id:
+            all_rows.extend(checkpoint["predictions"])
     summary = summarize_predictions(all_rows)
     # Report requested-sample accuracy as well, so parse/API failures cannot inflate results.
     for metrics in summary.values():
@@ -415,6 +428,7 @@ def main():
             - memory_tokens["compressed"] / memory_tokens["on"],
         }
     run_config = {
+        "experiment_id": experiment_id,
         "timestamp": datetime.now(UTC).isoformat(),
         "model": MODEL_CONFIG,
         "dataset_stats": stats,

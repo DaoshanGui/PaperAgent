@@ -84,3 +84,46 @@ def test_mixed_language_tokenization():
     assert "bge-m3" in tokens
     assert "retrieval" in tokens
     assert any("中文" in token or token in {"中", "文"} for token in tokens)
+
+
+def test_embedding_changes_rebuild_and_reject_old_index(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    import pytest
+
+    from corpus import indexing
+    from retrieval.manifest import IndexVersionError
+    from retrieval.model_versions import MODEL_REVISIONS
+
+    monkeypatch.setitem(MODEL_REVISIONS, 'fixture-embedder', 'revision-1')
+    monkeypatch.setattr(indexing, 'build_dense_index',
+                        lambda chunks, config: build_dense_index(chunks, config=config, embedder=fake_embed))
+    config = RetrievalConfig(corpus_dir=tmp_path, dense_model='fixture-embedder')
+    assert indexing.build_indexes(config, source=FIXTURE)['rebuilt']
+    assert not indexing.build_indexes(config, source=FIXTURE)['rebuilt']
+
+    for changed in (replace(config, dense_model='other-embedder'),
+                    replace(config, random_seed=99)):
+        assert not index_status(changed)['ready']
+        with pytest.raises(IndexVersionError, match='rebuild'):
+            load_dense_index(config=changed)
+        assert indexing.build_indexes(changed, source=FIXTURE)['rebuilt']
+        assert load_dense_index(config=changed)[0].ntotal > 0
+        indexing.build_indexes(config, source=FIXTURE)
+
+    monkeypatch.setitem(MODEL_REVISIONS, 'fixture-embedder', 'revision-2')
+    assert not index_status(config)['ready']
+    with pytest.raises(IndexVersionError, match='revision'):
+        load_dense_index(config=config)
+    assert indexing.build_indexes(config, source=FIXTURE)['rebuilt']
+    assert not indexing.build_indexes(config, source=FIXTURE)['rebuilt']
+
+
+def test_reranker_change_does_not_invalidate_dense_vectors(tmp_path):
+    from dataclasses import replace
+
+    from retrieval.manifest import validate_dense_config
+
+    config = RetrievalConfig(corpus_dir=tmp_path)
+    manifest = build_manifest([], config)
+    validate_dense_config(manifest, replace(config, reranker_model='another-reranker'))

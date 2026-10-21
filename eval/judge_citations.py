@@ -62,11 +62,11 @@ def main():
     # E2E may finish before the other ablations; use completed dialogue checkpoints.
     checkpoint_dir = args.output_dir / "checkpoints"
     if checkpoint_dir.exists():
-        source = [
-            row
-            for path in sorted(checkpoint_dir.glob("dialogue-compressed-*.json"))
-            for row in json.loads(path.read_text())
-        ]
+        source = []
+        for path in sorted(checkpoint_dir.glob("dialogue-compressed-*.json")):
+            checkpoint = json.loads(path.read_text())
+            # Historical published runs used bare lists; new runs carry identity metadata.
+            source.extend(checkpoint["predictions"] if isinstance(checkpoint, dict) else checkpoint)
     else:
         source = read_jsonl(args.output_dir / "per_sample.jsonl")
     rows = [row for row in source if row["task"] == "e2e"]

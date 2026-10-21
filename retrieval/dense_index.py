@@ -11,7 +11,7 @@ from sentence_transformers import SentenceTransformer
 
 from retrieval.chunking import load_chunks
 from retrieval.config import RetrievalConfig
-from retrieval.manifest import load_manifest
+from retrieval.manifest import load_manifest, validate_dense_config
 from retrieval.model_versions import MODEL_REVISIONS
 
 _models: dict[tuple[str, str, str], SentenceTransformer] = {}
@@ -76,7 +76,8 @@ def load_dense_index(*, config: RetrievalConfig | None = None,
                      validate_manifest: bool = True) -> tuple[faiss.Index, list[str]]:
     cfg = config or RetrievalConfig()
     if validate_manifest:
-        load_manifest(cfg.manifest_path, cfg.index_version)
+        manifest = load_manifest(cfg.manifest_path, cfg.index_version)
+        validate_dense_config(manifest, cfg)
     index = faiss.read_index(str(cfg.dense_index_path))
     ids = json.loads(cfg.dense_ids_path.read_text(encoding="utf-8"))
     if not isinstance(ids, list) or index.ntotal != len(ids):

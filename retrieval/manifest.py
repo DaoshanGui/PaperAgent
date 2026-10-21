@@ -30,7 +30,7 @@ def build_manifest(chunks: list[dict], config: RetrievalConfig) -> dict:
         "paper_count": len({chunk["paper_id"] for chunk in chunks}),
         "chunk_count": len(chunks),
         "dense_model": config.dense_model,
-        "model_revisions": MODEL_REVISIONS,
+        "model_revisions": dict(MODEL_REVISIONS),
         "reranker_model": config.reranker_model,
         "chunk_strategy": config.chunk_strategy,
         "chunk_size": config.chunk_size,
@@ -58,6 +58,22 @@ def load_manifest(path: Path, expected_version: int | None = None) -> dict:
     return manifest
 
 
+def validate_dense_config(manifest: dict, config: RetrievalConfig) -> None:
+    """Reject vectors produced by a different embedding space or seed."""
+    expected = {
+        "dense_model": config.dense_model,
+        "random_seed": config.random_seed,
+    }
+    for field, value in expected.items():
+        if manifest.get(field) != value:
+            raise IndexVersionError(
+                f"index {field} {manifest.get(field)!r} != requested {value!r}; rebuild the index"
+            )
+    revisions = manifest.get("model_revisions", {})
+    if not isinstance(revisions, dict) or revisions.get(config.dense_model) != MODEL_REVISIONS.get(config.dense_model):
+        raise IndexVersionError("embedding model revision changed; rebuild the index")
+
+
 def index_status(config: RetrievalConfig) -> dict:
     required = {
         "chunks": config.chunks_path,
@@ -72,6 +88,7 @@ def index_status(config: RetrievalConfig) -> dict:
     if present["manifest"]:
         try:
             manifest = load_manifest(config.manifest_path, config.index_version)
+            validate_dense_config(manifest, config)
         except (OSError, ValueError, IndexVersionError) as exc:
             error = str(exc)
     stale = True
