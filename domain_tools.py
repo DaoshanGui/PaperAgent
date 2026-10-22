@@ -13,6 +13,8 @@ SEARCH_SCHEMA = {
         "type": "object", "additionalProperties": False,
         "properties": {
             "query": {"type": "string", "minLength": 1},
+            "sparse_query_en": {"type": "string", "minLength": 1,
+                                "description": "Faithful English translation for BM25 only; preserve names, numbers and constraints."},
             "top_k": {"type": "integer", "minimum": 1, "maximum": 50},
             "mode": {"type": "string", "enum": ["dense", "hybrid", "hybrid_rerank"]},
             "filters": {"type": "object"},
@@ -53,10 +55,13 @@ def _json(value) -> str:
 
 def _search(params: dict, runtime: dict) -> str:
     from retrieval.hybrid_search import search_papers
+    from retrieval.query import english_sparse_query
     config = RetrievalConfig.from_mapping(runtime)
     results = search_papers(
         params["query"].strip(), params.get("top_k", config.result_top_k),
         config=config, mode=params.get("mode", "hybrid_rerank"), filters=params.get("filters"),
+        **({"sparse_query": english_sparse_query(params["query"], params["sparse_query_en"])}
+           if "sparse_query_en" in params else {}),
     )
     return _json({"query": params["query"].strip(), "results": results})
 

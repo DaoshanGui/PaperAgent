@@ -37,14 +37,17 @@ class HybridSearcher:
         return not sections or chunk["section"].casefold() in {str(value).casefold() for value in sections}
 
     def candidates(self, query: str, *, mode: str = "hybrid",
-                   filters: dict | None = None) -> list[dict]:
+                   filters: dict | None = None, sparse_query: str | None = None) -> list[dict]:
         query = (query or "").strip()
         if not query:
             return []
         if mode not in {"dense", "hybrid"}:
             raise ValueError("candidate mode must be 'dense' or 'hybrid'")
         dense_hits = search_dense(query, self.config.dense_top_k, config=self.config)
-        sparse_hits = search_sparse(query, self.config.sparse_top_k, config=self.config) if mode == "hybrid" else []
+        if sparse_query is not None and (not isinstance(sparse_query, str) or not sparse_query.strip()):
+            raise ValueError("sparse_query must be a non-empty string")
+        sparse_hits = search_sparse(sparse_query if sparse_query is not None else query,
+                                    self.config.sparse_top_k, config=self.config) if mode == "hybrid" else []
         dense_scores = dict(dense_hits)
         sparse_scores = dict(sparse_hits)
         if mode == "dense":
@@ -83,13 +86,15 @@ class HybridSearcher:
         return [{**by_id[chunk_id], "rerank_score": score, "score": score} for chunk_id, score in ranked]
 
     def search(self, query: str, top_k: int | None = None, *,
-               mode: str = "hybrid_rerank", filters: dict | None = None) -> list[dict]:
+               mode: str = "hybrid_rerank", filters: dict | None = None,
+               sparse_query: str | None = None) -> list[dict]:
         if mode not in {"dense", "hybrid", "hybrid_rerank"}:
             raise ValueError("mode must be dense, hybrid, or hybrid_rerank")
         top_k = top_k or self.config.result_top_k
         if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
             raise ValueError("top_k must be a positive integer")
-        candidates = self.candidates(query, mode="dense" if mode == "dense" else "hybrid", filters=filters)
+        candidates = self.candidates(query, mode="dense" if mode == "dense" else "hybrid",
+                                     filters=filters, sparse_query=sparse_query)
         if mode == "hybrid_rerank":
             return self.rerank_candidates(query, candidates, top_k)
         return candidates[:top_k]
@@ -122,8 +127,9 @@ def get_searcher(config: RetrievalConfig | None = None) -> HybridSearcher:
 
 
 def search_papers(query: str, top_k: int = 5, *, config: RetrievalConfig | None = None,
-                  mode: str = "hybrid_rerank", filters: dict | None = None) -> list[dict]:
-    return get_searcher(config).search(query, top_k, mode=mode, filters=filters)
+                  mode: str = "hybrid_rerank", filters: dict | None = None,
+                  sparse_query: str | None = None) -> list[dict]:
+    return get_searcher(config).search(query, top_k, mode=mode, filters=filters, sparse_query=sparse_query)
 
 
 def retrieve_chunk(chunk_id: str, context: int = 1, *,

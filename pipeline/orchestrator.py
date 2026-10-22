@@ -240,10 +240,11 @@ class ResearchPipeline:
         self,
         trace: TurnTrace,
         query: str,
+        sparse_query: str | None = None,
     ) -> EvidenceRefinementResult:
         start = len(trace.stages)
         try:
-            result = self.refiner.run(query, trace=trace)
+            result = self.refiner.run(query, trace=trace, sparse_query=sparse_query)
         except Exception as exc:  # noqa: BLE001 - preserve a complete turn on contract bugs
             error = f"Evidence refinement failed: {type(exc).__name__}: {exc}"
             result = _refinement_failure(query, error)
@@ -322,7 +323,7 @@ class ResearchPipeline:
                 ),
             )
             if nlu["needs_retrieval"]:
-                refinement = self._refine(trace, nlu["standalone_query"])
+                refinement = self._refine(trace, nlu["standalone_query"], nlu.get("sparse_query_en"))
                 evidence = refinement.evidence
                 reflection = refinement.reflection
             else:

@@ -12,3 +12,8 @@
 2. `python -m eval.validate_datasets` 检查数据结构及证据 ID，需要先建立论文索引。
 3. `python -m eval.build_research_data` 从 `eval/question_bank/` 中的固定题库重建数据。删除题库后再运行会重新调用模型，产生费用及不同的问题。
 4. 生成或校验人工复核表的方法见 [复核说明](../review/README.md)。实验口径见 [实验说明](../../docs/experiments.md)。
+
+
+## 长对话补充集
+
+`long_memory.jsonl` 是独立于原 M/I/R/B/E 的补充集：6 组 × 16 轮、18 个探针。由 `python -m eval.long_memory_data` 确定性构建，引用原文逐字核对本地 chunks，语义标注仍待人工复核。使用 `python -m eval.long_memory_data --validate-only` 校验，运行方式见 [评测说明](../../docs/long-memory-evaluation.md)。

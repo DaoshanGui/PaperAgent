@@ -11,6 +11,7 @@ from typing import Any, Protocol
 from pipeline.memory import ResearchMemory
 from pipeline.memory_compression import SemanticMemoryCompressor
 from pipeline.trace import Timer, TurnTrace
+from retrieval.query import SPARSE_QUERY_INSTRUCTION, english_sparse_query
 
 REFLECT_ACTIONS = frozenset({"answer", "retrieve_again", "clarify", "refuse"})
 CITATION_PATTERN = re.compile(r"\[([^\[\]/\s]+)/([^\[\]/\s]+)\]")
@@ -144,6 +145,8 @@ def _nlu_schema(value: dict[str, Any]) -> dict[str, Any]:
     return {
         "intent": intent,
         "standalone_query": standalone_query,
+        "sparse_query_en": english_sparse_query(standalone_query, value.get("sparse_query_en"))
+        if needs_retrieval else "",
         "resolved_references": _string_list(
             value.get("resolved_references", []), "resolved_references"
         ),
@@ -328,6 +331,7 @@ class NLUStage:
             "Use exact source phrases for every declared reference, constraint, and comparison target, and preserve "
             "each phrase in standalone_query. Guardrails handles obvious malformed/injection/coarse-domain requests; "
             "out_of_scope here is the semantic fallback.\n"
+            + SPARSE_QUERY_INSTRUCTION + "\n"
             f"History: {json.dumps(recent_history, ensure_ascii=False, sort_keys=True, default=str)}\n"
             f"Verified memory: {json.dumps(dict(memory), ensure_ascii=False, sort_keys=True, default=str)}\n"
             f"User: {message}"
@@ -414,6 +418,8 @@ def _reflect_schema(value: dict[str, Any]) -> dict[str, Any]:
         "action": action,
         "missing_information": missing,
         "rewritten_query": rewritten_query,
+        "sparse_query_en": english_sparse_query(rewritten_query, value.get("sparse_query_en"))
+        if action == "retrieve_again" else "",
         "reason": _required_string(value.get("reason"), "reason"),
     }
 
@@ -442,6 +448,7 @@ class RetrieveStage:
         self,
         query: str,
         filters: Mapping[str, Any] | None = None,
+        *, sparse_query: str | None = None,
     ) -> list[dict[str, Any]]:
         normalized_query = _required_string(query, "query")
         if filters is not None and not isinstance(filters, Mapping):
@@ -452,6 +459,7 @@ class RetrieveStage:
                 normalized_query,
                 mode="hybrid",
                 filters=normalized_filters,
+                **({"sparse_query": sparse_query} if sparse_query is not None and sparse_query != normalized_query else {}),
             )
             return _validated_records(candidates, "Retrieve")
         except Exception as exc:
@@ -557,6 +565,8 @@ class ReflectStage:
             "action:answer|retrieve_again|clarify|refuse, rewritten_query:string, and a non-empty reason. "
             "sufficient must be true exactly for answer. A non-answer requires missing_information. "
             "Only retrieve_again may provide rewritten_query, which must materially differ from the current query.\n"
+            "For retrieve_again, use rewritten_query as the query to translate. "
+            + SPARSE_QUERY_INSTRUCTION + "\n"
             f"Retrieval attempt: {attempt} of {max_second_retrievals + 1}\n"
             f"Query: {normalized_query}\n"
             f"Evidence: {json.dumps(compact_evidence, ensure_ascii=False, sort_keys=True)}"
@@ -607,6 +617,7 @@ class RetrievalAttempt:
     reflection: dict[str, Any]
     status: str = "ok"
     error: str | None = None
+    sparse_query: str | None = None
 
     @property
     def candidate_ids(self) -> list[str]:
@@ -620,6 +631,7 @@ class RetrievalAttempt:
         return {
             "attempt": self.attempt,
             "query": self.query,
+            "sparse_query": self.sparse_query or self.query,
             "candidate_ids": self.candidate_ids,
             "evidence_ids": self.evidence_ids,
             "candidates": [dict(item) for item in self.candidates],
@@ -710,9 +722,11 @@ class EvidenceRefiner:
         filters: Mapping[str, Any] | None = None,
         *,
         trace: TurnTrace | None = None,
+        sparse_query: str | None = None,
     ) -> EvidenceRefinementResult:
         initial_query = _required_string(query, "query")
         current_query = initial_query
+        current_sparse_query = sparse_query
         attempts: list[RetrievalAttempt] = []
         candidates: list[dict[str, Any]] = []
         evidence: list[dict[str, Any]] = []
@@ -725,11 +739,12 @@ class EvidenceRefiner:
             evidence = []
             retrieve_input = {
                 "query": current_query,
+                "sparse_query": current_sparse_query or current_query,
                 "filters": dict(filters) if filters is not None else None,
             }
             try:
                 with Timer() as retrieve_timer:
-                    candidates = self.retrieve.run(current_query, filters)
+                    candidates = self.retrieve.run(current_query, filters, sparse_query=current_sparse_query)
             except StageExecutionError as exc:
                 _record_refinement_trace(
                     trace,
@@ -749,6 +764,7 @@ class EvidenceRefiner:
                     RetrievalAttempt(
                         attempt=attempt_number,
                         query=current_query,
+                        sparse_query=current_sparse_query,
                         candidates=[],
                         evidence=[],
                         reflection=reflection,
@@ -794,6 +810,7 @@ class EvidenceRefiner:
                     RetrievalAttempt(
                         attempt=attempt_number,
                         query=current_query,
+                        sparse_query=current_sparse_query,
                         candidates=candidates,
                         evidence=[],
                         reflection=reflection,
@@ -847,6 +864,7 @@ class EvidenceRefiner:
                     RetrievalAttempt(
                         attempt=attempt_number,
                         query=current_query,
+                        sparse_query=current_sparse_query,
                         candidates=candidates,
                         evidence=evidence,
                         reflection=reflection,
@@ -869,6 +887,7 @@ class EvidenceRefiner:
                 RetrievalAttempt(
                     attempt=attempt_number,
                     query=current_query,
+                    sparse_query=current_sparse_query,
                     candidates=candidates,
                     evidence=evidence,
                     reflection=reflection,
@@ -876,7 +895,12 @@ class EvidenceRefiner:
             )
             if reflection["action"] != "retrieve_again":
                 break
-            current_query = reflection["rewritten_query"]
+            next_query = reflection["rewritten_query"]
+            current_sparse_query = (
+                reflection.get("sparse_query_en")
+                or (current_sparse_query if next_query == current_query else None)
+            )
+            current_query = next_query
 
         return EvidenceRefinementResult(
             initial_query=initial_query,

@@ -70,6 +70,10 @@ python nano_claude.py --model deepseek-flash -p "Self-RAG 的核心贡献是什�
 | `/help` | 查看全部命令 |
 | `/quit` | 退出 |
 
+科研流水线在 NLU 中生成两个查询：`standalone_query` 用于稠密检索、重排序与回答，`sparse_query_en` 是同一问题的英文表达，仅用于 BM25。英文改写不得加入答案或推测，代码会检查英文形式、原有拉丁名称和数字是否保留；这些检查不替代语义核验。Reflect 请求二次检索时会同步生成新的英文查询，`/trace` 的 Retrieve 输入及每次检索记录会显示两路实际查询。英文问题保持原样，不额外改写；无模型离线回退和未提供英文查询的底层检索调用仍使用原查询。
+
+英文查询随现有 NLU / Reflect 调用生成，不增加正常流水线的独立翻译调用。RRF 权重、候选数量及重排模型保持不变。
+
 `/model`、`/config key=value` 修改的模型、API 与检索参数会在下一轮问答生效。`/save` 会保存消息、记忆和完整执行轨迹，`/load` 会替换当前会话及轨迹；旧版会话没有轨迹字段时，仅恢复其已有数据，不保留上一会话的轨迹。
 
 记忆采用 `schema_version: 2`，`/memory` 中分为 `active`（当前任务）、`facts`（带来源的回答结论）和 `summary`（历史摘要）。旧会话在读取记忆时自动兼容转换。`compressed` 模式先做规则去重，仍超预算时复用当前模型 API 压缩较早事实及旧摘要；来源、覆盖与独立模型审查均通过且内容确实变短，才替换旧记录。每轮最多增加两次 API 调用，失败保留原记忆。`/memory` 展示预算、压缩效果、调用次数与 token 用量。字段说明、数据流和边界见 [记忆结构说明](docs/memory.md)。
@@ -77,6 +81,8 @@ python nano_claude.py --model deepseek-flash -p "Self-RAG 的核心贡献是什�
 生成答案先检查引用标识，再在 Generate 阶段内调用模型逐条审计论断是否受所引用证据支持。审计发现不支持、未覆盖全部事实、缺少引用或调用失败时，系统拒答；结果保存在 `/trace` 的 `grounding_validation` 中。正常回答增加一次模型调用，审计 JSON 无效时最多重试一次，因此耗时和费用会增加。这仍是模型审计，不能保证事实完全正确，也不替代人工复核；无模型的离线回退仅摘录证据，不进行语义审计。
 
 ## 测试与评测
+
+长对话记忆评测新增 6 组 × 16 轮、18 个延迟探针，支持关闭记忆、不压缩、仅规则、规则加语义四组对照。先用 `.venvs/paperagent/bin/python -m eval.run_long_memory --dry-run` 离线检查计划；数据来源、真实 API 命令、费用口径及人工复核方法见 [长对话评测说明](docs/long-memory-evaluation.md)。
 
 ```bash
 python -m pip install -r requirements-dev.txt
@@ -88,6 +94,15 @@ python -m eval.validate_datasets
 # 完整模型实验：组件、检索、Reflect 与记忆消融
 python -m eval.run_rebuild --suite all --device cpu
 ```
+
+针对中英文词项匹配问题的成对 R100 对照实验：
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false \
+python -m eval.compare_sparse_queries --output-dir eval/results/my-sparse-query-run --device cpu
+```
+
+该实验单独调用模型翻译 100 条固定查询并缓存结果，会产生 API 费用；不向翻译模型提供答案、标注块或论文正文。它比较原查询/英文查询 BM25、原始/英文混合检索，以及三种候选集经过相同重排器后的表现，包含“稠密加重排”基线。失败样本计为未命中。`queries.jsonl` 保存改写与 token 用量，`per_sample.jsonl` 保存逐题排名，`summary.json` 保存汇总；同配置可断点续跑。原 `eval.run_rebuild` 的 retrieval 组件保留原查询基线，英文改写对照使用上述独立命令。
 
 完整实验会调用 API，逐项保存结果并支持断点续跑。输出位于 `eval/results/rebuild-20261019/`；独立重跑时使用 `--output-dir eval/results/my-run`。
 

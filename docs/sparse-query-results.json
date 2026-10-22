@@ -1,0 +1,60 @@
+{
+  "requested": 100,
+  "completed": 100,
+  "failed": 0,
+  "failure_policy": "failed queries count as misses; inspect per_sample.jsonl",
+  "metrics": {
+    "bm25_en": {
+      "hit@5": 0.46,
+      "hit@20": 0.7
+    },
+    "bm25_original": {
+      "hit@5": 0.18,
+      "hit@20": 0.46
+    },
+    "dense": {
+      "hit@5": 0.57,
+      "hit@20": 0.85
+    },
+    "dense_rerank": {
+      "hit@5": 0.74,
+      "hit@20": 0.85
+    },
+    "hybrid_en": {
+      "hit@5": 0.6,
+      "hit@20": 0.82
+    },
+    "hybrid_en_rerank": {
+      "hit@5": 0.72,
+      "hit@20": 0.82
+    },
+    "hybrid_original": {
+      "hit@5": 0.32,
+      "hit@20": 0.76
+    },
+    "hybrid_original_rerank": {
+      "hit@5": 0.68,
+      "hit@20": 0.76
+    }
+  },
+  "hybrid_en_losses_vs_dense": 9,
+  "hybrid_en_gains_vs_dense": 12,
+  "experiment_id": "bddde16acaf84d542c194e7c0f381d115dd31887f1f67b9d0e1cb8fc073154ad",
+  "translation_input_tokens": 14875,
+  "translation_output_tokens": 2244,
+  "source": "eval/results/sparse-query-en-20261021",
+  "date": "2026-10-21",
+  "dataset_sha256": "ef21387fa1fe5b632576662856cd7f59355ce55dab64db7a374f7a6f19159f89",
+  "protocol": "Paired R100. English translation sees query only; dense and reranker queries unchanged. Equal RRF k=60; dense/sparse/candidate limits=20. Single gold chunk per query. Development-exposed model-assisted labels; no new E2E run.",
+  "model": {
+    "model": "deepseek-flash",
+    "max_tokens": 2048,
+    "temperature": 0,
+    "thinking": false
+  },
+  "dense_model": "BAAI/bge-m3",
+  "reranker_model": "BAAI/bge-reranker-base",
+  "device": "cpu",
+  "hybrid_en_candidate_losses_vs_dense": 6,
+  "hybrid_en_candidate_gains_vs_dense": 3
+}

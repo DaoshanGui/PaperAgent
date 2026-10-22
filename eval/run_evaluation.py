@@ -37,6 +37,7 @@ from eval.metrics import (
     token_overhead,
 )
 from pipeline.client import NativeProviderClient
+from pipeline.memory import ResearchMemory
 from pipeline.orchestrator import ResearchPipeline
 from pipeline.stages import GuardrailsStage, NLUStage
 from providers import detect_provider
@@ -429,7 +430,7 @@ def run_memory_ablation(
                         "required_items": required,
                         "retained_items": _retained_memory_items(state.research_memory),
                         "context_chars": len(
-                            json.dumps(state.research_memory, ensure_ascii=False)
+                            json.dumps(ResearchMemory.from_dict(state.research_memory, mode).context(), ensure_ascii=False)
                         ),
                         "trace_status": result.trace.status,
                         **_token_delta(client, before),
