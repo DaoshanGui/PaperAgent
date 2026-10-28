@@ -1,4 +1,4 @@
-"""Phase 4 Step 1 tests for Guardrails and NLU routing."""
+"""Guardrails and NLU routing regression tests."""
 from __future__ import annotations
 
 import json
@@ -13,19 +13,7 @@ from pipeline.stages import (
     parse_json_object,
     structured_completion,
 )
-
-
-class ScriptedClient:
-    def __init__(self, *responses):
-        self.responses = list(responses)
-        self.calls: list[tuple[str, str]] = []
-
-    def complete(self, stage: str, prompt: str) -> str:
-        self.calls.append((stage, prompt))
-        response = self.responses.pop(0)
-        if isinstance(response, Exception):
-            raise response
-        return response
+from tests.support import SequenceClient as ScriptedClient
 
 
 def payload(intent: str, *, needs_retrieval: bool, query: str = "paper query", **values) -> str:

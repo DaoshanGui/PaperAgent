@@ -18,7 +18,6 @@ from pipeline.stages import (
     NLUStage,
     ReflectStage,
     RerankStage,
-    RetrievalAttempt,
     RetrieveStage,
 )
 from pipeline.trace import Timer, TurnTrace
@@ -68,28 +67,6 @@ def _reflect_route(intent: str, reason: str) -> dict[str, Any]:
         "reason": reason,
         "source": "deterministic_route",
     }
-
-
-def _refinement_failure(query: str, error: str) -> EvidenceRefinementResult:
-    reflection = {
-        "sufficient": False,
-        "action": "refuse",
-        "missing_information": "supporting evidence",
-        "rewritten_query": "",
-        "reason": error,
-        "source": "safe_fallback",
-        "failed_stage": "Orchestrator",
-    }
-    attempt = RetrievalAttempt(
-        attempt=1,
-        query=query,
-        candidates=[],
-        evidence=[],
-        reflection=reflection,
-        status="error",
-        error=error,
-    )
-    return EvidenceRefinementResult(query, query, [], [], reflection, [attempt])
 
 
 @dataclass
@@ -243,21 +220,7 @@ class ResearchPipeline:
         sparse_query: str | None = None,
     ) -> EvidenceRefinementResult:
         start = len(trace.stages)
-        try:
-            result = self.refiner.run(query, trace=trace, sparse_query=sparse_query)
-        except Exception as exc:  # noqa: BLE001 - preserve a complete turn on contract bugs
-            error = f"Evidence refinement failed: {type(exc).__name__}: {exc}"
-            result = _refinement_failure(query, error)
-            if not any(stage.stage == "Retrieve" for stage in trace.stages[start:]):
-                trace.record(
-                    "Retrieve",
-                    {"query": query, "filters": None},
-                    None,
-                    0.0,
-                    status="error",
-                    error=error,
-                    attempt=1,
-                )
+        result = self.refiner.run(query, trace=trace, sparse_query=sparse_query)
         self._finish_failed_refinement_trace(trace, start, result)
         self._mark_refinement_degradation(trace, start)
         return result

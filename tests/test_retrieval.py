@@ -33,11 +33,11 @@ class BrokenReranker:
         raise RuntimeError("model failed")
 
 
-def test_cross_encoder_rerank_order_dedup_and_fallback():
+def test_cross_encoder_rerank_order_dedup_and_explicit_error():
     candidates = [("short", "x"), ("long", "xxxx"), ("long", "duplicate")]
     assert rerank("q", candidates, 2, model=FakeReranker())[0][0] == "long"
-    fallback = rerank("q", candidates, 2, model=BrokenReranker())
-    assert [item[0] for item in fallback] == ["short", "long"]
+    with pytest.raises(RuntimeError, match="model failed"):
+        rerank("q", candidates, 2, model=BrokenReranker())
 
 
 def test_hybrid_metadata_filter_and_scores(monkeypatch, tmp_path):

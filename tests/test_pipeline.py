@@ -6,77 +6,12 @@ from agent import AgentState
 from pipeline.memory import ResearchMemory
 from pipeline.orchestrator import ResearchPipeline
 from pipeline.stages import NLUStage, validate_citations
-from tests.grounding_helpers import supported_audit
-
-EVIDENCE = {
-    "chunk_id": "c1",
-    "paper_id": "p1",
-    "title": "Paper One",
-    "section": "Method",
-    "source": "fixture://p1",
-    "chunk_index": 0,
-    "text": "Verified evidence about a method.",
-}
-
-
-class ScriptedClient:
-    def __init__(self, values):
-        self.values = {
-            key: list(value) if isinstance(value, list) else [value]
-            for key, value in values.items()
-        }
-        self.input_tokens = 0
-        self.output_tokens = 0
-
-    def complete(self, stage, prompt):
-        self.input_tokens += len(prompt) // 4
-        value = self.values[stage].pop(0)
-        self.output_tokens += len(value) // 4
-        return value
-
-
-class FakeSearcher:
-    def __init__(self, batches=None):
-        self.batches = list(batches or [[EVIDENCE]])
-        self.calls = 0
-
-    def candidates(self, query, mode="hybrid", filters=None):
-        value = self.batches[min(self.calls, len(self.batches) - 1)]
-        self.calls += 1
-        return value
-
-    def rerank_candidates(self, query, candidates, top_k):
-        return candidates[:top_k]
-
-
-def standard_client(**overrides):
-    values = {
-        "Guardrails": json.dumps({"action": "allow", "reason": "paper question"}),
-        "NLU": json.dumps(
-            {
-                "intent": "new_search",
-                "standalone_query": "method",
-                "resolved_references": [],
-                "needs_retrieval": True,
-                "reason": "new",
-                "constraints": [],
-                "comparison_targets": [],
-            }
-        ),
-        "Reflect": json.dumps(
-            {
-                "sufficient": True,
-                "action": "answer",
-                "missing_information": "",
-                "rewritten_query": "",
-                "reason": "supported",
-            }
-        ),
-        "Generate": "The method is supported [p1/c1]",
-        "Grounding": supported_audit("The method is supported [p1/c1]"),
-    }
-    values.update(overrides)
-    return ScriptedClient(values)
+from tests.support import (
+    EVIDENCE,
+    FakeSearcher,
+    ScriptedClient,
+    standard_client,
+)
 
 
 def test_nlu_json_repair_and_safe_fallback():
@@ -108,28 +43,6 @@ def test_nlu_json_repair_and_safe_fallback():
     fallback = NLUStage(broken).run("it?", [], {})
     assert fallback["intent"] == "clarification"
     assert fallback["source"] == "safe_fallback"
-
-
-def test_seven_stage_pipeline_trace_citations_and_memory():
-    state = AgentState()
-    result = ResearchPipeline(
-        {}, client=standard_client(), searcher=FakeSearcher()
-    ).run("请解释方法", state)
-    assert result.answer.endswith("[p1/c1]")
-    assert [stage.stage for stage in result.trace.stages] == [
-        "Guardrails",
-        "NLU",
-        "Retrieve",
-        "Rerank",
-        "Reflect",
-        "Generate",
-        "Memory",
-    ]
-    assert all(stage.started_at and stage.ended_at for stage in result.trace.stages)
-    assert state.citations == ["c1"]
-    assert state.research_memory["active"]["papers"] == [
-        {"paper_id": "p1", "title": "Paper One"}
-    ]
 
 
 def test_second_retrieval_is_limited_and_traced():

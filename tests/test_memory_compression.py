@@ -10,8 +10,7 @@ from pipeline.memory import ResearchMemory
 from pipeline.memory_compression import SemanticMemoryCompressor
 from pipeline.orchestrator import ResearchPipeline
 from research_cli import memory_payload
-from tests.test_memory_budget import fact
-from tests.test_pipeline import FakeSearcher, standard_client
+from tests.support import FakeSearcher, fact, standard_client
 
 
 class CompressClient:

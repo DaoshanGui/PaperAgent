@@ -9,16 +9,7 @@ from agent import AgentState
 from pipeline.memory import ResearchMemory
 from pipeline.orchestrator import ResearchPipeline
 from research_cli import memory_payload
-from tests.test_pipeline import FakeSearcher, standard_client
-
-
-def fact(number, **overrides):
-    return {
-        "id": f"f{number}", "text": f"Result {number} holds only under condition X [p/c{number}]",
-        "kind": "audited_claim", "source_chunk_ids": [f"c{number}"],
-        "source_paper_ids": ["p"], "created_turn": number, "last_used_turn": number,
-        **overrides,
-    }
+from tests.support import FakeSearcher, fact, standard_client
 
 
 def test_count_actual_reduction_and_stop_recounting_no_ops():

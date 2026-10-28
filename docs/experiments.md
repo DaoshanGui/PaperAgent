@@ -1,14 +1,10 @@
-# 实验说明（2026-10-19）
+# 实验结果与复现
 
-## 配置与数据
+这里保存两次历史实验：2026-10-19 的完整流程基线，以及 2026-10-21 的英文关键词查询对照。两次使用同一套 20 篇论文、1,759 个文本块。题库由模型辅助生成，人工语义复核待完成。
 
-1. 重新选择 20 篇 Agent / LLM 论文：2 篇期刊、18 篇会议论文，正式发表时间在 2023-10-19 至 2026-10-19 内。会议包括 ICLR、ICML、NeurIPS、ACL、EMNLP，期刊为 TOIS、JMLR；NeurIPS 基准轨道单独注明。来源见 [论文清单](../corpus/selected_papers.md)。
-2. 保存 721 页全文、提取文本及 SHA-256；建立 1,759 个分块和 1,024 维 FAISS 索引。Memory Survey 使用固定版本的作者预印本，期刊信息另存，未将其冒充期刊最终版。
-3. 环境为 Python 3.11，虚拟环境 `.venvs/paperagent`。模型为 `deepseek-flash`，接口为 `https://api.deepseek.com`；BGE-M3 和重排序模型固定到具体版本。依赖见 `requirements.lock.txt`，密钥仅保存在被忽略的 `.env`。
-4. 重建 30 组四轮对话及 I100、R100、B55、E70，完成组件、检索、Reflect 和三种记忆模式实验。1,021 条评测记录中 1,020 条正常、1 条 NLU 解析失败；E70 复用真实连续对话结果，不代表额外 70 次独立调用。
-5. 198 项测试通过，真实 CLI 问答已验证。模型版本与数据校验值保存在结果快照中。
+## 1. 完整流程基线（2026-10-19）
 
-## 本次结果
+使用 DeepSeek 模型、BGE-M3 向量检索、BM25 和 Cross-Encoder 重排序。数据包括 30 组四轮对话，以及意图、检索、边界和端到端测试子集。
 
 | 项目 | 结果 | 口径 |
 | --- | --- | --- |
@@ -22,11 +18,12 @@
 | 压缩 token 节省 | 1.83% | 未压缩 442,650 → 压缩 434,538，总输入输出 tokens |
 | 记忆字段保留率 | 未压缩 80.7%；压缩 75.9% | 仅统计有必需字段的 88 轮，不等同语义一致性 |
 
-引用格式有效率为 100%；精确命中标注块的引用 Precision / Recall 为 19.1% / 44.0%。标注未穷尽所有可支持答案的段落，因此两者均不能直接叫“引用事实准确率”。另用 DeepSeek 对 41 个带引用回答、335 项事实做自动支持性审计，全部判为支持；这是同模型系列审计，尚无人工验证，不能作为 100% 正确的结论。
 
-## Reflect 消融
+这次实验早于回答证据审查和模型记忆压缩的接入。当前版本的完整流程需要重新运行后比较。详细记录见 [results.json](results.json)。
 
-固定标注 Query，并仅在组件消融中绕过 Guardrails / NLU，以避免其他阶段干扰。24 条可回答问题首轮人为移除整篇目标论文的候选，另有 6 条询问不存在表格的问题；允许一次重检时恢复正常候选。此实验反映受控压力下的恢复能力，不是自然流量表现。
+## 2. 再次检索的效果（2026-10-19）
+
+实验包含 24 条可回答问题和 6 条证据不足问题。首轮人为移除目标论文；允许再次检索时恢复正常候选，用来测试程序能否找回证据。
 
 | 条件 | 可回答问题未拒答 | 证据不足时拒答 | 总拒答决策正确率 |
 | --- | --- | --- | --- |
@@ -34,40 +31,12 @@
 | Reflect 开启、不重检 | 0/24 | 6/6 | 6/30，20.0% |
 | Reflect 开启、一次重检 | 24/24 | 5/6 | 29/30，96.7% |
 
-上表按实际回答文本由模型盲审，待人工复核。按结构化 action 计分则分别为 40.0%、20.0%、93.3%，差异来自“文字已经拒答，action 仍为 answer”。开启重检后仍有 1 条这种不一致。证据不足子集仅改善 1 个样本，不能据此宣称稳定提升。
 
-## 结果与限制
+上表按回答文本评分，评分模型与任务模型同属 DeepSeek，人工复核待完成。
 
-1. 原始结果、逐项调用、耗时、token 用量和失败信息在 `eval/results/rebuild-20261019`；小型结果快照为 [results.json](results.json)。原始运行产物保留在本地，不随 Git 仓库分发。
-2. 题库为真实全文支持的模型辅助标注，已检查摘录在原文中出现，但人工语义复核未完成。I/R/B/E 有关联，并且开发时观察过这些样本，不能当作独立泛化成绩。可按 [复核说明](../eval/review/README.md) 导出人工审核材料。
-3. 当前混合召回退步，重排序才带来最终收益。后续应检查中英文词项匹配、RRF 权重和多相关块标注；尚未确认退步原因。
-4. 当前记忆实验只有四轮；61 轮发生在压缩之后，实际 token 收益较小。应使用更长对话进一步检验，目前不足以证明长期对话中的压缩收益。
-5. 优先后续工作是人工复核失败样例、统一生成文本与 action、优化混合召回。本表仅描述当前配置下的实验表现。
+## 3. 给 BM25 使用英文查询（2026-10-21）
 
-## 复现
-
-在项目根目录执行，先在 `.env` 中配置 `DEEPSEEK_API_KEY`。现有题库和检查点会复用；需要独立重跑时给运行器指定新的 `--output-dir`。
-
-```bash
-source .venvs/paperagent/bin/activate
-python -m pip install -r requirements.lock.txt
-python -m corpus.acquire_selected
-HF_HUB_DISABLE_XET=1 python -m corpus.build_index --cache-dir .cache/models --device mps --batch-size 8
-python -m eval.build_research_data
-python -m eval.run_rebuild --suite all --device mps
-python -m eval.judge_citations
-python -m eval.audit_refusals
-python -m pytest -q
-python scripts/export_experiment.py
-```
-
-没有 Metal 的机器将 `mps` 改成 `cpu`。下载的模型位于 `.cache/models`。备份包含全文、索引、题库、代码和实验结果，不含密钥和模型权重；归档路径见 `artifacts/`，建议另存一份到自己的备份位置。
-
-## 英文 BM25 查询对照（2026-10-21）
-
-1. 固定现有 R100、语料、模型与等权 RRF（k=60），稠密与稀疏各召回 20 个、融合后保留 20 个。只为 BM25 生成忠实的英文查询；稠密检索和重排仍使用原语义查询。翻译模型仅看到查询，不接收答案、标注块或论文正文。
-2. 100 条全部完成，没有失败。英文改写累计输入 14,875、输出 2,244 tokens（包括一次格式/契约修复；缓存回放计为逻辑用量）。这是独立组件实验的翻译成本，在线流水线将英文字段合并在原 NLU / Reflect 调用中。
-3. 此次没有重新运行端到端问答或记忆实验。数据仍为开发时已观察、人工复核未完成的标注集，每题一个相关块；以下 Hit@K 与该数据上的 Recall@K 等价。
+在固定的 100 条检索问题上，只将 BM25 查询改写为英文，语义检索和重排序仍使用原查询。每题标注一个相关段落，Hit@5 表示该段落是否出现在前 5 个结果中。
 
 | 检索方式 | Hit@5 | 候选覆盖 Hit@20 |
 | --- | --- | --- |
@@ -80,8 +49,29 @@ python scripts/export_experiment.py
 | 原查询混合加重排 | 68% | 76% |
 | 英文查询混合加重排 | 72% | 82% |
 
-英文改写显著缓解了词项不匹配，未重排的混合结果比纯稠密高 3 个百分点；相对于纯稠密 Top5，新增 12 个命中、丢失 9 个命中。但英文混合加重排仍比稠密加重排低 2 个百分点，因此不能将全部收益归因于混合，也不能宣称当前混合方案最优。候选覆盖仍低于稠密，下一步应独立评估保护稠密候选、扩大去重并集或调整融合权重，本次未调整这些参数。
 
-例如 R-012 的“执行式过滤”被忠实改写为 `execution-based filtering`，其标注块从原查询 BM25 无匹配提升到第 1。真实 NLU 追问检查也验证了中文独立问题与英文 BM25 查询分别输出。
+英文查询使混合检索加重排从 68% 提升到 72%；稠密检索加重排为 74%。查询语言已改善关键词匹配，融合后的候选覆盖仍低于稠密检索。详细汇总见 [sparse-query-results.json](sparse-query-results.json)。
 
-原始翻译、逐题排名及检查点保存在 `eval/results/sparse-query-en-20261021/`（本地产物，不提交）；可分发的汇总及实验指纹见 [sparse-query-results.json](sparse-query-results.json)。使用 README 中的 `eval.compare_sparse_queries` 命令和新的输出目录可复现。当前环境多线程 CPU 推理曾发生进程崩溃，设置 `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false` 后完成全部实验，已缓存的翻译未重复调用。
+## 4. 复现命令
+
+先完成 README 中的依赖安装、API 配置、论文下载和索引构建。需要使用实验记录中的依赖版本时，安装 `requirements.lock.txt`。
+
+检查数据并运行完整实验：
+
+```bash
+python -m eval.validate_datasets
+python -m eval.run_rebuild --suite all --device cpu \
+  --output-dir eval/results/my-run
+```
+
+运行英文查询对照：
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false \
+python -m eval.compare_sparse_queries \
+  --output-dir eval/results/my-sparse-query-run --device cpu
+```
+
+实验会调用 API。中断后可用相同命令继续；修改代码、数据或配置后，使用新输出目录。原始结果保存在 `eval/results/`，不随 Git 提交。
+
+长对话记忆实验见[运行指南](long-memory-evaluation.md)。人工检查标注的方法见[复核说明](../eval/review/README.md)。

@@ -259,7 +259,7 @@ def test_cache_is_reused_without_billing_again_and_records_hit(tmp_path, monkeyp
 
 @pytest.mark.parametrize("variant", ["off", "on", "rules", "semantic"])
 def test_e2e_runs_real_pipeline_with_evaluation_only_memory_switch(variant):
-    from tests.test_pipeline import FakeSearcher, standard_client
+    from tests.support import FakeSearcher, standard_client
 
     client = standard_client()
     client.values = {key: value * 16 for key, value in client.values.items()}

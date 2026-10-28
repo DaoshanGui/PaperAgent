@@ -11,22 +11,19 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 MEMORY_MODES = frozenset({"off", "on", "compressed"})
-_LIST_FIELDS = (
-    "confirmed_papers",
-    "entities",
-    "constraints",
-    "comparison_targets",
-    "unresolved_questions",
-    "citations",
-    "verified_facts",
-)
+_ACTIVE_FIELDS = {
+    "confirmed_papers": "papers",
+    "entities": "entities",
+    "constraints": "constraints",
+    "comparison_targets": "comparison_targets",
+    "unresolved_questions": "unresolved_questions",
+    "citations": "citations",
+}
+_LIST_FIELDS = (*_ACTIVE_FIELDS, "verified_facts")
 
 
 def _marker(value: Any) -> str:
-    try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-    except TypeError:
-        return repr(value)
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
 
 def _unique(values: Sequence[Any]) -> list[Any]:
@@ -141,9 +138,8 @@ class ResearchMemory:
             active = payload.pop("active")
             if not isinstance(active, Mapping):
                 raise TypeError("active must be a mapping")
-            for name in _LIST_FIELDS:
-                if name != "verified_facts":
-                    payload[name] = active.get("papers" if name == "confirmed_papers" else name, [])
+            for name, key in _ACTIVE_FIELDS.items():
+                payload[name] = active.get(key, [])
             payload["verified_facts"] = payload.pop("facts", [])
         elif isinstance(payload.get("verified_facts"), list):
             # Old excerpts are not audited answer claims. Preserve their provenance.
@@ -252,9 +248,8 @@ class ResearchMemory:
         # Reuse the existing intent classifier to reset focus on a new task.
         # Historical claims remain available in facts, independently of active.
         if nlu.get("intent") == "new_search":
-            for name in _LIST_FIELDS:
-                if name != "verified_facts":
-                    setattr(self, name, [])
+            for name in _ACTIVE_FIELDS:
+                setattr(self, name, [])
         # On follow-ups, omitted fields preserve the preceding focus.
         for name, key in (("entities", "resolved_references"),
                           ("constraints", "constraints"),
@@ -436,8 +431,7 @@ class ResearchMemory:
         # Legacy Python attribute names remain for caller compatibility; the wire
         # format has one authoritative representation, shared by prompts and saves.
         value = asdict(self)
-        active = {("papers" if key == "confirmed_papers" else key): value.pop(key)
-                  for key in _LIST_FIELDS if key != "verified_facts"}
+        active = {key: value.pop(name) for name, key in _ACTIVE_FIELDS.items()}
         facts = value.pop("verified_facts")
         return {"schema_version": 2, **value, "active": active, "facts": facts,
                 "budget": self.budget_status()}
@@ -446,8 +440,7 @@ class ResearchMemory:
         """Prompt content only; lifecycle metadata stays in the saved memory/trace."""
         if self.mode == "off":
             return {}
-        active = {("papers" if name == "confirmed_papers" else name): getattr(self, name)
-                  for name in _LIST_FIELDS if name != "verified_facts"}
+        active = {key: getattr(self, name) for name, key in _ACTIVE_FIELDS.items()}
         facts = [{key: value for key, value in fact.items()
                   if key not in {"id", "created_turn", "last_used_turn"}}
                  for fact in self.verified_facts]

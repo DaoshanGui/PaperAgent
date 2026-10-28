@@ -17,17 +17,8 @@ from retrieval.dense_index import build_dense_index, search_dense
 from retrieval.hybrid_search import HybridSearcher
 from retrieval.manifest import build_manifest, write_manifest
 from retrieval.sparse_index import build_bm25_index
-from tests.grounding_helpers import supported_audit
+from tests.support import EVIDENCE, supported_audit
 
-EVIDENCE = {
-    "chunk_id": "c1",
-    "paper_id": "p1",
-    "title": "Paper One",
-    "section": "Method",
-    "source": "fixture://p1",
-    "chunk_index": 0,
-    "text": "Verified evidence about a method.",
-}
 FIXTURE_CORPUS = Path(__file__).parent / "fixtures" / "corpus"
 
 
@@ -147,6 +138,11 @@ def test_mock_e2e_updates_all_state_and_exact_stage_order() -> None:
     assert result.citations == ["c1"]
     assert [stage.stage for stage in result.trace.stages] == list(STAGE_NAMES)
     assert result.trace.status == "ok"
+    assert all(stage.started_at and stage.ended_at for stage in result.trace.stages)
+    assert state.citations == ["c1"]
+    assert state.research_memory["active"]["papers"] == [
+        {"paper_id": "p1", "title": "Paper One"}
+    ]
     assert state.semantic_state["standalone_query"] == "method"
     assert state.retrieval_state["initial_query"] == "method"
     assert state.retrieval_state["final_query"] == "method"

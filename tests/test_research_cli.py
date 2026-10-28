@@ -8,7 +8,7 @@ from nano_claude import cmd_clear, cmd_config, cmd_load, cmd_save, handle_slash,
 from pipeline.trace import TurnTrace
 from research_cli import corpus_payload, memory_payload, trace_payload
 from retrieval.chunking import write_chunks
-from tests.grounding_helpers import supported_audit
+from tests.support import supported_audit
 
 EVIDENCE = {
     "chunk_id": "c1",

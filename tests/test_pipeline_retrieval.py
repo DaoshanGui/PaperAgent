@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 import pytest
 
@@ -13,16 +12,9 @@ from pipeline.stages import (
     StageExecutionError,
 )
 from pipeline.trace import TurnTrace
-
-
-def record(chunk_id: str, text: str = "evidence") -> dict[str, Any]:
-    return {
-        "chunk_id": chunk_id,
-        "paper_id": f"paper-{chunk_id}",
-        "title": f"Paper {chunk_id}",
-        "section": "Results",
-        "text": text,
-    }
+from tests.support import RetrievalSearcher as FakeSearcher
+from tests.support import SequenceClient as ScriptedClient
+from tests.support import record
 
 
 def decision(
@@ -41,69 +33,6 @@ def decision(
             "reason": "evidence decision",
         }
     )
-
-
-class ScriptedClient:
-    def __init__(self, *responses: str | Exception):
-        self.responses = list(responses)
-        self.calls: list[tuple[str, str]] = []
-
-    def complete(self, stage: str, prompt: str) -> str:
-        self.calls.append((stage, prompt))
-        response = self.responses.pop(0)
-        if isinstance(response, Exception):
-            raise response
-        return response
-
-
-class FakeSearcher:
-    def __init__(
-        self,
-        batches: list[list[dict[str, Any]]] | None = None,
-        *,
-        fail_retrieve: Exception | None = None,
-        fail_retrieve_on_call: int | None = None,
-        fail_rerank: Exception | None = None,
-        invented_evidence: list[dict[str, Any]] | None = None,
-    ):
-        self.batches = batches if batches is not None else [[record("c1")]]
-        self.fail_retrieve = fail_retrieve
-        self.fail_retrieve_on_call = fail_retrieve_on_call
-        self.fail_rerank = fail_rerank
-        self.invented_evidence = invented_evidence
-        self.candidate_calls: list[tuple[str, str, dict[str, Any] | None]] = []
-        self.rerank_calls: list[tuple[str, list[str], int]] = []
-
-    def candidates(
-        self,
-        query: str,
-        *,
-        mode: str,
-        filters: dict[str, Any] | None,
-    ) -> list[dict[str, Any]]:
-        self.candidate_calls.append((query, mode, filters))
-        if self.fail_retrieve is not None and (
-            self.fail_retrieve_on_call is None
-            or len(self.candidate_calls) == self.fail_retrieve_on_call
-        ):
-            raise self.fail_retrieve
-        index = min(len(self.candidate_calls) - 1, len(self.batches) - 1)
-        return self.batches[index]
-
-    def rerank_candidates(
-        self,
-        query: str,
-        candidates: list[dict[str, Any]],
-        top_k: int,
-    ) -> list[dict[str, Any]]:
-        self.rerank_calls.append(
-            (query, [item["chunk_id"] for item in candidates], top_k)
-        )
-        if self.fail_rerank is not None:
-            raise self.fail_rerank
-        if self.invented_evidence is not None:
-            return self.invented_evidence
-        return list(reversed(candidates))[:top_k]
 
 
 def refiner(

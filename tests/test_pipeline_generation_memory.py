@@ -7,7 +7,8 @@ import pytest
 
 from pipeline.memory import ResearchMemory
 from pipeline.stages import GenerateStage, MemoryStage, validate_citations
-from tests.grounding_helpers import supported_audit
+from tests.support import SequenceClient as ScriptedClient
+from tests.support import supported_audit
 
 EVIDENCE = [
     {
@@ -25,19 +26,6 @@ EVIDENCE = [
         "text": "The experiment reports a verified result.",
     },
 ]
-
-
-class ScriptedClient:
-    def __init__(self, *responses: str | Exception):
-        self.responses = list(responses)
-        self.calls: list[tuple[str, str]] = []
-
-    def complete(self, stage: str, prompt: str) -> str:
-        self.calls.append((stage, prompt))
-        response = self.responses.pop(0)
-        if isinstance(response, Exception):
-            raise response
-        return response
 
 
 def nlu(**values: Any) -> dict[str, Any]:

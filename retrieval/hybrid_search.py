@@ -81,7 +81,7 @@ class HybridSearcher:
         ranked = rerank(
             query, [(item["chunk_id"], item["text"]) for item in candidates], top_k,
             model_name=self.config.reranker_model, device=self.config.device,
-            cache_dir=self.config.cache_dir, on_error="raise",
+            cache_dir=self.config.cache_dir,
         )
         return [{**by_id[chunk_id], "rerank_score": score, "score": score} for chunk_id, score in ranked]
 

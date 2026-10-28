@@ -14,7 +14,9 @@ from pipeline.trace import TurnTrace
 from retrieval.config import RetrievalConfig
 from retrieval.hybrid_search import HybridSearcher
 from retrieval.query import english_sparse_query
-from tests.test_pipeline_stage2 import FakeSearcher, ScriptedClient, record
+from tests.support import RetrievalSearcher as FakeSearcher
+from tests.support import SequenceClient as ScriptedClient
+from tests.support import record
 
 
 @pytest.mark.parametrize('translation', [None, '', 'WebArena 如何复现',
@@ -97,7 +99,7 @@ def test_translation_evaluation_does_not_send_labels_to_model():
 def test_pipeline_passes_nlu_english_query_without_changing_answer_query():
     from agent import AgentState
     from pipeline.orchestrator import ResearchPipeline
-    from tests.test_pipeline import standard_client
+    from tests.support import standard_client
 
     semantic = 'WebArena 如何复现？'
     english = 'How is WebArena reproduced?'
@@ -107,7 +109,7 @@ def test_pipeline_passes_nlu_english_query_without_changing_answer_query():
         def candidates(self, query, *, mode, filters, sparse_query=None):
             seen.append((query, sparse_query))
             # Use the standard pipeline fixture's identities for citation validation.
-            from tests.test_pipeline import EVIDENCE
+            from tests.support import EVIDENCE
             return [EVIDENCE]
 
     client = standard_client(NLU=json.dumps({
