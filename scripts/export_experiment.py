@@ -26,7 +26,7 @@ def main():
         Path("eval/question_bank"),
         Path("eval/review/work"),
         args.results,
-        Path("docs/experiments.md"),
+        Path("docs/memory.md"),
         Path("docs/results.json"),
         Path("requirements.lock.txt"),
         Path("requirements.txt"),

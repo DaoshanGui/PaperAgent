@@ -6,15 +6,11 @@ PaperAgent 帮你阅读本地科研论文。你可以用中文提问、比较两
 
 ## 1. 准备环境
 
-下面以 **macOS / Linux、Python 3.11、DeepSeek API** 为例。所有终端命令都在项目根目录运行，也就是能看到 `nano_claude.py` 的目录。
+使用 Python 3.11 或更新版本和 DeepSeek API。按你的系统完成环境安装，再继续第 2 节。后续命令都在项目根目录运行，也就是能看到 `nano_claude.py` 的目录。
 
-先检查 Python：
+### 1.1 macOS / Linux
 
-```bash
-python3.11 --version
-```
-
-看到 `Python 3.11.x` 后，创建并启用项目环境，再安装依赖：
+安装 Python 3.11 后，在项目目录执行：
 
 ```bash
 python3.11 -m venv --prompt paperagent .venvs/paperagent
@@ -22,7 +18,41 @@ source .venvs/paperagent/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-如果提示找不到 `python3.11`，先安装 Python 3.11。以后每次重新打开终端，都先进入项目目录，再运行上面的 `source` 命令。
+以后重新打开终端时，进入项目目录并运行 `source .venvs/paperagent/bin/activate`。
+
+### 1.2 Windows（WSL）
+
+Windows 下通过 WSL 的 Ubuntu 终端运行项目。以管理员身份打开 PowerShell，安装 Ubuntu：
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+按提示重启电脑，打开 Ubuntu 并设置 Linux 用户名和密码。安装方式见 [微软 WSL 指南](https://learn.microsoft.com/en-us/windows/wsl/install)。
+
+接下来在 **Ubuntu 终端**中安装 Python 和 Git，下载项目：
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip git
+mkdir -p ~/projects
+cd ~/projects
+git clone https://github.com/1968097126/PaperAgent.git
+cd PaperAgent
+python3 -m venv --prompt paperagent .venvs/paperagent
+source .venvs/paperagent/bin/activate
+python -m pip install -r requirements.txt
+```
+
+继续执行第 2～4 节，所有命令都在这个 Ubuntu 终端中运行。可用 `nano .env` 编辑密钥：修改后按 `Ctrl+O`、回车保存，再按 `Ctrl+X` 退出。
+
+下次启动时，在 Ubuntu 终端执行：
+
+```bash
+cd ~/projects/PaperAgent
+source .venvs/paperagent/bin/activate
+python nano_claude.py --model deepseek-flash
+```
 
 首次使用会下载论文和检索模型，需要联网，并留出数 GB 磁盘空间。论文检索在本机运行；理解问题、生成答案和语义压缩通过模型 API 完成，会消耗 API 额度。
 
@@ -114,7 +144,7 @@ python -m corpus.build_index \
   --cache-dir .cache/models --device cpu --batch-size 8
 ```
 
-将路径替换成你的文件夹。支持 PDF、Markdown、TXT 和 JSONL；这条命令会用该目录的内容替换当前检索索引。完成后重新启动问答，输入 `/corpus` 检查论文数量。
+将路径替换成你的文件夹。Windows 的 `C:\Users\你的用户名\Documents\my-papers` 在 Ubuntu 中写作 `/mnt/c/Users/你的用户名/Documents/my-papers`。支持 PDF、Markdown、TXT 和 JSONL；这条命令会用该目录的内容替换当前检索索引。完成后重新启动问答，输入 `/corpus` 检查论文数量。
 
 切回示例论文时，重新运行第 3 节的两条命令。
 
@@ -122,12 +152,7 @@ python -m corpus.build_index \
 
 | 现象 | 处理方法 |
 | --- | --- |
-| 提示缺少 Python 模块 | 启用虚拟环境，再执行 `python -m pip install -r requirements.txt` |
-| 提示缺少 API key | 检查根目录 `.env` 中的 `DEEPSEEK_API_KEY`，并使用本文带 `--model deepseek-flash` 的启动命令 |
 | `/corpus` 显示 `missing`、`incomplete` 或 `stale` | 重新运行第 3 节的索引构建命令；自有论文则使用第 6 节命令 |
-| 下载论文或模型失败 | 检查终端报错中的下载地址能否访问，恢复网络后重跑原命令 |
-| 构建索引时内存不足 | 把 `--batch-size 8` 改为 `--batch-size 1` |
-| 想知道为什么没有回答 | 输入 `/trace`，查看检索结果和证据检查记录 |
 
 ## 8. 想了解代码，从哪里看
 
@@ -143,8 +168,6 @@ python -m corpus.build_index \
 | 6 | 根据证据生成回答，检查结论与引用 | Generate |
 | 7 | 更新当前讨论内容和历史记忆 | Memory |
 
-语义搜索使用 BGE-M3 和 FAISS；关键词搜索使用 BM25。面对英文论文，程序会为 BM25 生成英文查询。两路结果经 RRF 合并，再由 Cross-Encoder 重排序。
-
 | 路径 | 内容 |
 | --- | --- |
 | `nano_claude.py` | 程序入口和交互命令 |
@@ -153,17 +176,43 @@ python -m corpus.build_index \
 | `corpus/` | 论文清单、下载和索引构建 |
 | `eval/` | 评测数据与运行脚本 |
 | `tests/` | 自动化测试 |
-| `docs/` | 记忆说明、评测指南和实验结果 |
+| `docs/` | 记忆设计与评测说明 |
 
-修改代码后，可运行自动化测试：
+## 9. 运行测试与评测
+
+自动化测试：
 
 ```bash
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-进一步阅读：[记忆如何工作](docs/memory.md)、[如何评测长对话记忆](docs/long-memory-evaluation.md)、[实验结果与复现命令](docs/experiments.md)。
+以下评测使用项目提供的示例论文。先完成第 2～3 节，再校验数据：
 
-## 9. 项目来源
+```bash
+python -m eval.validate_datasets
+python -m eval.long_memory_data --validate-only
+```
 
-本项目基于 [nano-cc](https://github.com/tyronnescott/nano-cc) 及其增强版本 [nano-claude-code](https://github.com/SafeRL-Lab/nano-claude-code)，增加了论文检索、多轮问答和会话记忆。保留的编码助手可通过 `--coding` 启动。
+运行完整问答评测：
+
+```bash
+python -m eval.run_rebuild --suite all --device cpu --output-dir eval/results/my-run
+```
+
+比较 BM25 使用原查询与英文查询的检索效果：
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false python -m eval.compare_sparse_queries --output-dir eval/results/my-sparse-query-run --device cpu
+```
+
+长对话记忆评测先检查计划，再跑一组对话：
+
+```bash
+python -m eval.run_long_memory --dry-run
+python -m eval.run_long_memory --suite replay --model deepseek-flash --conversation-limit 1 --output-dir eval/results/long-memory-pilot
+```
+
+运行全部对话时去掉 `--conversation-limit 1`；测试完整问答流程时将 `--suite replay` 改为 `--suite e2e`。记忆分组和结果文件的读法见[记忆设计与评测](docs/memory.md)。
+
+数据校验和 `--dry-run` 不调用 API，其余评测会消耗 API 额度。结果保存在各自的 `--output-dir` 中；中断后用相同命令继续，修改代码、数据或配置后使用新目录。
