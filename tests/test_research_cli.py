@@ -8,7 +8,7 @@ from nano_claude import cmd_clear, cmd_config, cmd_load, cmd_save, handle_slash,
 from pipeline.trace import TurnTrace
 from research_cli import corpus_payload, memory_payload, trace_payload
 from retrieval.chunking import write_chunks
-from tests.support import supported_audit
+from tests.support import allow_guard, supported_audit
 
 EVIDENCE = {
     "chunk_id": "c1",
@@ -24,7 +24,7 @@ EVIDENCE = {
 class ScriptedClient:
     def __init__(self):
         self.responses = {
-            "Guardrails": [json.dumps({"action": "allow", "reason": "paper question"})],
+            "Guardrails": [json.dumps(allow_guard('paper question'))],
             "NLU": [
                 json.dumps(
                     {
@@ -195,7 +195,7 @@ def test_slash_commands_render_json_and_unknown_turn(capsys, tmp_path) -> None:
     state = AgentState(turn_traces=[_complete_trace(0)])
     config = {"retrieval": {"corpus_dir": str(tmp_path)}}
 
-    assert handle_slash("/trace 0", state, config) is True
+    assert handle_slash("/trace 0 --full", state, config) is True
     assert json.loads(capsys.readouterr().out)["turn_id"] == "turn-0"
     assert handle_slash("/trace 99", state, config) is True
     assert "was not found" in json.loads(capsys.readouterr().out)["error"]
@@ -217,7 +217,8 @@ def test_mock_provider_repl_runs_pipeline_without_double_counting_tokens(
     )
 
     output = capsys.readouterr().out
-    assert "The method is supported [p1/c1]" in output
+    assert "The method is supported [1]" in output
+    assert "[1] Paper One" in output
     assert state.turn_count == 1
     assert state.total_input_tokens == client.input_tokens == 50
     assert state.total_output_tokens == client.output_tokens == 20
@@ -340,17 +341,33 @@ def test_repl_applies_model_and_config_changes_to_next_request(monkeypatch):
 
     def stream(**kwargs):
         calls.append(kwargs)
-        if 'Guardrails' in kwargs['system']:
-            text = json.dumps({'action': 'allow', 'reason': 'meta'})
-        else:
-            text = json.dumps({'intent': 'meta', 'standalone_query': 'hello',
-                               'resolved_references': [], 'needs_retrieval': False,
-                               'reason': 'meta', 'constraints': [], 'comparison_targets': []})
+        assert 'Guardrails' in kwargs['system']
+        text = json.dumps({'action': 'introduce', 'reason': 'greeting'})
         yield AssistantTurn(text, [], 1, 1)
 
     monkeypatch.setattr('pipeline.client.stream', stream)
     with pytest.raises(SystemExit):
         repl({'model': 'custom/first', 'max_tokens': 1000, 'research_mode': True},
              research_searcher=FakeSearcher())
-    assert [call['model'] for call in calls] == ['custom/first'] * 2 + ['custom/second'] * 2
-    assert [call['config']['max_tokens'] for call in calls] == [1000, 1000, 99, 99]
+    assert [call['model'] for call in calls] == ['custom/first', 'custom/second']
+    assert [call['config']['max_tokens'] for call in calls] == [1000, 99]
+
+
+def test_trace_command_summarizes_failure_and_full_keeps_diagnostics(capsys):
+    from research_cli import cmd_trace
+
+    trace = TurnTrace(0, 'Self-RAG?')
+    trace.record('Generate', {}, {
+        'draft_answer': 'Draft with original sources',
+        'grounding_validation': {'valid': False, 'failure_type': 'format',
+                                 'error': 'claim 1 omitted its citation'},
+    }, 12, status='degraded')
+    trace.finish('degraded')
+    state = AgentState(turn_traces=[trace])
+    cmd_trace('', state, {})
+    brief = capsys.readouterr().out
+    assert 'Generate：degraded' in brief and 'claim 1 omitted its citation' in brief
+    assert 'Draft with original sources' not in brief
+    cmd_trace('0 --full', state, {})
+    full = json.loads(capsys.readouterr().out)
+    assert full['stages'][0]['output']['draft_answer'] == 'Draft with original sources'

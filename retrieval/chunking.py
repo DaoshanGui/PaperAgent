@@ -14,7 +14,7 @@ EXCLUDED_SECTIONS = {"references", "appendix", "参考文献", "附录"}
 SECTION_PATTERN = re.compile(
     r"^(?:(?:\d{1,2}|[IVX]{1,5})[.)]?\s*)?"
     r"(Abstract|Introduction|Related\s+Work|Background|Preliminaries|"
-    r"Method(?:ology)?|Approach|Experiments?|Results?|Evaluation|"
+    r"Methods?|Methodology|Approach|Experiments?|Results?|Evaluation|"
     r"Discussion|Conclusion|Limitations|References|Appendix|"
     r"摘要|引言|相关工作|背景|方法|实验|结果|讨论|结论|局限|参考文献|附录)\s*$",
     re.IGNORECASE,

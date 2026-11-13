@@ -346,11 +346,12 @@ class ThinkingChunk:
 
 class AssistantTurn:
     """Completed assistant turn with text + tool_calls."""
-    def __init__(self, text, tool_calls, in_tokens, out_tokens):
+    def __init__(self, text, tool_calls, in_tokens, out_tokens, *, usage_reported=True):
         self.text        = text
         self.tool_calls  = tool_calls   # list of {id, name, input}
         self.in_tokens   = in_tokens
         self.out_tokens  = out_tokens
+        self.usage_reported = usage_reported
 
 
 def stream_anthropic(
@@ -405,7 +406,8 @@ def stream_anthropic(
 
         yield AssistantTurn(
             text, tool_calls,
-            final.usage.input_tokens,
+            final.usage.input_tokens + (final.usage.cache_creation_input_tokens or 0)
+            + (final.usage.cache_read_input_tokens or 0),
             final.usage.output_tokens,
         )
 
@@ -442,7 +444,7 @@ def stream_openai_compat(
             else "max_tokens"
         )
         kwargs[token_parameter] = config["max_tokens"]
-    if model.startswith(("gpt-5", "gpt-6", "deepseek-")):
+    if model.startswith(("gpt-", "o1", "o3", "o4", "deepseek-")):
         kwargs["stream_options"] = {"include_usage": True}
     if "temperature" in config and not config.get("thinking"):
         kwargs["temperature"] = float(config["temperature"])
@@ -462,14 +464,15 @@ def stream_openai_compat(
     text          = ""
     tool_buf: dict = {}   # index → {id, name, args_str} 表示第几个工具调用
     in_tok = out_tok = 0
+    usage_reported = False
 
     stream = client.chat.completions.create(**kwargs)
     for chunk in stream:
+        usage = getattr(chunk, "usage", None)
+        if usage and usage.prompt_tokens is not None and usage.completion_tokens is not None:
+            in_tok, out_tok = usage.prompt_tokens, usage.completion_tokens
+            usage_reported = True
         if not chunk.choices:
-            # usage-only chunk (some providers send this last)
-            if hasattr(chunk, "usage") and chunk.usage:
-                in_tok  = chunk.usage.prompt_tokens
-                out_tok = chunk.usage.completion_tokens
             continue
 
         choice = chunk.choices[0]
@@ -492,11 +495,6 @@ def stream_openai_compat(
                     if tc.function.arguments:
                         tool_buf[idx]["args"] += tc.function.arguments
 
-        # Some providers include usage in the last chunk
-        if hasattr(chunk, "usage") and chunk.usage:
-            in_tok  = chunk.usage.prompt_tokens  or in_tok
-            out_tok = chunk.usage.completion_tokens or out_tok
-
     tool_calls = []
     for idx in sorted(tool_buf):
         v = tool_buf[idx]
@@ -506,7 +504,7 @@ def stream_openai_compat(
             inp = {"_raw": v["args"]}
         tool_calls.append({"id": v["id"] or f"call_{idx}", "name": v["name"], "input": inp})
 
-    yield AssistantTurn(text, tool_calls, in_tok, out_tok)
+    yield AssistantTurn(text, tool_calls, in_tok, out_tok, usage_reported=usage_reported)
 
 
 def stream(

@@ -275,7 +275,7 @@ def test_e2e_runs_real_pipeline_with_evaluation_only_memory_switch(variant):
     assert len(result) == 16
     assert all(row["status"] == "ok" for row in result)
     assert all(len(row["trace"]["stages"]) == 7 for row in result)
-    assert result[7]["answer"] == "The method is supported [p1/c1]"
+    assert result[7]["answer"].startswith("The method is supported [1]\n\n参考文献")
     assert result[7]["gold_retrieved"] is False
     assert sum(row["input_tokens"] for row in result) == client.input_tokens
     if variant == "rules":

@@ -14,6 +14,7 @@ from pipeline.stages import (
     structured_completion,
 )
 from tests.support import SequenceClient as ScriptedClient
+from tests.support import allow_guard
 
 
 def payload(intent: str, *, needs_retrieval: bool, query: str = "paper query", **values) -> str:
@@ -74,13 +75,14 @@ class TestGuardrailsStage:
             GuardrailsStage(None, max_input_chars=0)
 
     def test_semantic_classifier_and_json_repair(self):
-        client = ScriptedClient("invalid", '{"action":"allow","reason":"paper question"}')
+        client = ScriptedClient("invalid", json.dumps(allow_guard()))
 
         result = GuardrailsStage(client).run("What does the paper report?", {})
 
         assert result == {
             "action": "allow",
             "reason": "paper question",
+            "request": allow_guard()["request"],
             "source": "model",
             "parse_attempts": 2,
         }
@@ -109,11 +111,10 @@ class TestNLUStage:
             ("new_search", True),
             ("follow_up", True),
             ("clarification", False),
-            ("meta", False),
             ("out_of_scope", False),
         ],
     )
-    def test_all_five_intents_have_valid_routes(self, intent, needs_retrieval):
+    def test_nlu_intents_have_valid_routes(self, intent, needs_retrieval):
         result = NLUStage(ScriptedClient(payload(intent, needs_retrieval=needs_retrieval))).run(
             "paper query", [], {}
         )
@@ -181,7 +182,7 @@ class TestNLUStage:
         assert result["standalone_query"] == "PPO paper evidence"
 
     def test_schema_rejects_wrong_retrieval_flag_and_string_lists(self):
-        first = payload("meta", needs_retrieval=True)
+        first = payload("clarification", needs_retrieval=True)
         second = payload(
             "new_search",
             needs_retrieval=True,

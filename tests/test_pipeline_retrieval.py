@@ -298,7 +298,7 @@ class TestEvidenceRefiner:
         assert trace.stages[-1].status == "error"
         assert trace.stages[-1].error == result.attempts[0].error
 
-    def test_second_retrieval_failure_does_not_reuse_first_attempt_candidates(self):
+    def test_second_retrieval_failure_retains_evidence_without_claiming_second_attempt_success(self):
         first = record("c1")
         searcher = FakeSearcher(
             [[first]],
@@ -320,8 +320,9 @@ class TestEvidenceRefiner:
         assert result.attempts[0].candidate_ids == ["c1"]
         assert result.attempts[1].candidate_ids == []
         assert result.attempts[1].evidence_ids == []
-        assert result.candidates == []
-        assert result.evidence == []
+        assert result.candidates == [first]
+        assert result.evidence == [first]
+        assert result.attempts[1].status == "error"
 
     @pytest.mark.parametrize(
         ("top_k", "max_second_retrievals"),

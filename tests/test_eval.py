@@ -40,6 +40,7 @@ from eval.run_evaluation import (
 )
 from retrieval.chunking import write_chunks
 from retrieval.config import RetrievalConfig
+from tests.support import allow_guard
 
 
 def chunks(count: int = 120) -> list[dict[str, Any]]:
@@ -279,9 +280,11 @@ class IntentClient:
     output_tokens = 0
 
     def complete(self, stage: str, prompt: str) -> str:
-        assert stage == "NLU"
         self.input_tokens += 8
         self.output_tokens += 4
+        if stage == "Guardrails":
+            return json.dumps(allow_guard('paper question'))
+        assert stage == "NLU"
         return json.dumps(
             {
                 "intent": "new_search",
@@ -332,7 +335,7 @@ def test_runner_components_and_summary_are_mockable(tmp_path) -> None:
     )
     intents = run_intent(IntentClient(), data_dir)
     assert intents[0]["status"] == "ok"
-    assert intents[0]["input_tokens"] == 8
+    assert intents[0]["input_tokens"] == 16
     failed_intent = run_intent(BrokenIntentClient(), data_dir)[0]
     assert failed_intent["status"] == "failed"
     assert "structured output remained invalid" in failed_intent["error"]

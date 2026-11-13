@@ -141,7 +141,7 @@ def test_memory_context_contains_only_cited_facts():
 def test_grounding_failure_refuses_without_committing_citations_to_memory():
     client = standard_client(Grounding=json.dumps({
         'action': 'answer', 'all_claims_covered': True,
-        'claims': [{'text': 'The method is supported [p1/c1]', 'supported': False}],
+        'claims': [{'id': 1, 'kind': 'paper', 'supported': False}],
     }))
     state = AgentState(turn_count=4)
     result = ResearchPipeline(client=client, searcher=FakeSearcher()).run('method', state)

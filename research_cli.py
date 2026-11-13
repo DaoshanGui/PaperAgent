@@ -170,7 +170,33 @@ def _print_payload(payload: Mapping[str, Any]) -> None:
 
 
 def cmd_trace(args: str, state: Any, _config: Mapping[str, Any]) -> bool:
-    _print_payload(trace_payload(state, args))
+    parts = args.split()
+    full = "--full" in parts
+    selector = " ".join(part for part in parts if part != "--full")
+    payload = trace_payload(state, selector)
+    if full or "error" in payload:
+        _print_payload(payload)
+        return True
+    print(f"轮次：{payload['turn_index']}  状态：{payload['status']}")
+    print(f"问题：{payload['user_message']}")
+    for number, stage in enumerate(payload["stages"], start=1):
+        print(f"{number}. {stage['stage']}：{stage['status']}（{stage['duration_ms']:.0f} ms）")
+        output = stage.get("output")
+        output = output if isinstance(output, Mapping) else {}
+        audit = output.get("grounding_validation", {})
+        reasons = []
+        if audit.get("valid") is False:
+            reasons = audit.get("errors", []) or [audit.get("error", "回答审查未通过")]
+        elif stage.get("error"):
+            reasons = [stage["error"]]
+        elif stage["status"] == "degraded":
+            reasons = [output.get("generation_error") or output.get("reason", "阶段执行失败")]
+        elif stage["stage"] == "Reflect":
+            reasons = [output.get("reason", "")]
+        for reason in reasons:
+            if reason:
+                print(f"   原因：{reason}")
+    print("完整记录：/trace --full（可加轮次编号，例如 /trace 0 --full）")
     return True
 
 

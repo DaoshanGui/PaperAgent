@@ -139,3 +139,21 @@ def test_empty_evidence_retry_preserves_translation_for_same_query():
     result = refiner.run('WebArena 如何复现？', sparse_query='How is WebArena reproduced?')
     assert result.reflection['action'] == 'refuse'
     assert seen == ['How is WebArena reproduced?'] * 2
+
+
+def test_mixed_english_prose_can_be_inflected():
+    query = "Self-RAG 的 reflection token 如何经过 critic model 训练？"
+    translated = "How are Self-RAG reflection tokens trained using critic models?"
+    assert english_sparse_query(query, translated) == translated
+
+
+def test_reflect_retry_accepts_inflected_prose():
+    from pipeline.stages import _reflect_schema
+
+    decision = _reflect_schema({
+        'action': 'retrieve_again', 'sufficient': False,
+        'missing_information': 'training passage', 'reason': 'find the training evidence',
+        'rewritten_query': 'Self-RAG 的 reflection token 和 critic model 如何训练？',
+        'sparse_query_en': 'How are Self-RAG reflection tokens and critic models trained?',
+    })
+    assert decision['action'] == 'retrieve_again'

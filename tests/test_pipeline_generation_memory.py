@@ -151,7 +151,7 @@ class TestGenerateStage:
         assert result["citations"] == ["c1"]
         assert result["citation_validation"]["valid"] is True
 
-    def test_model_generation_is_evidence_only_and_uses_chinese_default(self):
+    def test_model_generation_grounds_paper_claims_and_uses_chinese_default(self):
         client = ScriptedClient("该方法使用了证据 [p1/c1]", supported_audit("该方法使用了证据 [p1/c1]"))
 
         result = GenerateStage(client, max_evidence_chars=12).run(
@@ -162,7 +162,7 @@ class TestGenerateStage:
         assert result["generation_attempts"] == 1
         assert result["citations"] == ["c1"]
         assert "Chinese by default" in client.calls[0][1]
-        assert "Use ONLY the supplied evidence" in client.calls[0][1]
+        assert "Every paper-specific claim" in client.calls[0][1]
         prompt_evidence = json.loads(client.calls[0][1].split("Evidence: ", 1)[1])
         assert all(len(item["text"]) <= 12 for item in prompt_evidence)
 
@@ -391,44 +391,42 @@ class TestMemoryStage:
 
 
 @pytest.mark.parametrize('audit', [
-    {'action': 'answer', 'all_claims_covered': True,
-     'claims': [{'text': 'Accuracy is 99%. [p1/c1]', 'supported': False}]},
-    {'action': 'answer', 'all_claims_covered': False,
-     'claims': [{'text': 'Accuracy is 99%. [p1/c1]', 'supported': True}]},
-    {'action': 'answer', 'all_claims_covered': True, 'claims': []},
-    {'action': 'refuse', 'all_claims_covered': True, 'claims': []},
+    {'action': 'answer', 'claims': [{'id': 1, 'kind': 'paper', 'supported': False}]},
+    {'action': 'refuse', 'claims': [{'id': 1, 'kind': 'paper', 'supported': False}]},
 ])
-def test_grounding_rejects_unsupported_incomplete_or_refusal_answers(audit):
+def test_grounding_rejects_unsupported_or_refusal_answers(audit):
     answer = 'Accuracy is 99%. [p1/c1]'
     evidence = [{**EVIDENCE[0], 'text': 'Accuracy is 50%.'}]
-    assert validate_citations(answer, evidence)['valid']
-    result = GenerateStage(ScriptedClient(answer, json.dumps(audit))).run(
-        'What is the accuracy?', nlu(), reflect(), evidence,
-    )
+    client = ScriptedClient(answer, json.dumps(audit))
+    result = GenerateStage(client).run('What is the accuracy?', nlu(), reflect(), evidence)
     assert result['fallback'] is True
-    assert not result['grounding_validation']['valid']
+    assert result['grounding_validation']['failure_type'] == 'evidence'
     assert result['citations'] == []
     assert '99%' not in result['answer']
+    assert len(client.calls) == 2  # A negative factual verdict is not retried.
 
 
-def test_grounding_detects_claim_without_its_own_citation():
-    answer = 'Accuracy is 50%. [p1/c1] It is best on every benchmark.'
-    audit = {'action': 'answer', 'all_claims_covered': True, 'claims': [
-        {'text': 'Accuracy is 50%. [p1/c1]', 'supported': True},
-        {'text': 'It is best on every benchmark.', 'supported': True},
+def test_grounding_detects_original_claim_without_a_citation():
+    answer = 'Accuracy is 50%. [p1/c1]\nIt is best on every benchmark.'
+    audit = {'action': 'answer', 'claims': [
+        {'id': 1, 'kind': 'paper', 'supported': True},
+        {'id': 2, 'kind': 'paper', 'supported': True},
     ]}
     result = GenerateStage(ScriptedClient(answer, json.dumps(audit))).run(
         'question', nlu(), reflect(), EVIDENCE,
     )
     assert result['fallback']
+    assert 'no citation in the original answer' in result['generation_error']
 
 
 @pytest.mark.parametrize('audit_responses', [
     [RuntimeError('audit unavailable')],
     ['not json', 'still not json'],
-    [supported_audit('invented answer span [p1/c1]')] * 2,
+    [json.dumps({'action': 'answer', 'claims': [{'id': 99, 'kind': 'paper', 'supported': True}]})] * 2,
+    [json.dumps({'action': 'answer', 'claims': []})] * 2,
+    [json.dumps({'action': 'answer', 'claims': [{'id': 1, 'kind': 'paper', 'supported': True}] * 2})] * 2,
 ])
-def test_grounding_fails_closed_on_errors_and_invalid_spans(audit_responses):
+def test_grounding_fails_closed_on_errors_missing_duplicate_or_unknown_ids(audit_responses):
     client = ScriptedClient('Supported [p1/c1]', *audit_responses)
     result = GenerateStage(client).run('question', nlu(), reflect(), EVIDENCE)
     assert result['fallback']
@@ -438,10 +436,69 @@ def test_grounding_fails_closed_on_errors_and_invalid_spans(audit_responses):
 
 def test_repaired_answer_still_requires_grounding():
     answer = 'Unsupported assertion [p1/c1]'
-    audit = {'action': 'answer', 'all_claims_covered': True,
-             'claims': [{'text': answer, 'supported': False}]}
+    audit = {'action': 'answer', 'claims': [{'id': 1, 'kind': 'paper', 'supported': False}]}
     client = ScriptedClient('Unknown [p9/c9]', answer, json.dumps(audit))
     result = GenerateStage(client).run('question', nlu(), reflect(), EVIDENCE)
     assert result['fallback']
     assert result['generation_attempts'] == 2
     assert client.calls[-1][0] == 'Grounding'
+
+
+@pytest.mark.parametrize('repair_citation', [False, True])
+def test_grounding_checks_current_claim_without_importing_unrelated_history(repair_citation):
+    previous = 'The method improves factuality. It always retrieves exactly five passages.'
+    answer = 'The earlier claim about factuality is supported by the abstract [p1/c1].'
+    evidence = [{**EVIDENCE[0], 'text': 'The method improves factuality.'}]
+    responses = (['A draft with a bad citation [p1/missing].'] if repair_citation else [])
+    client = ScriptedClient(*responses, answer, supported_audit(answer))
+    result = GenerateStage(client).run(
+        'Where does the paper support your answer?', nlu(standalone_query=previous), reflect(), evidence,
+        history=[{'role': 'assistant', 'content': previous}],
+    )
+    assert result['answer'] == answer
+    assert previous in client.calls[0][1]  # Generation still needs the earlier target.
+    stage, audit_prompt = client.calls[-1]
+    assert stage == 'Grounding'
+    assert 'exactly five passages' not in audit_prompt
+    assert answer in audit_prompt
+    assert 'The method improves factuality.' in audit_prompt
+    assert 'Where does the paper support your answer?' in audit_prompt
+
+
+def test_audit_ids_preserve_markdown_and_citations_without_model_copying():
+    answer = '### Self-RAG\n\n**Self-RAG** uses **reflection tokens** [p1/c1].'
+    audit = {'action': 'answer', 'claims': [
+        {'id': 1, 'kind': 'non_factual', 'supported': True},
+        {'id': 2, 'kind': 'paper', 'supported': True},
+    ]}
+    client = ScriptedClient(answer, json.dumps(audit))
+    result = GenerateStage(client).run('Self-RAG?', nlu(), reflect(), EVIDENCE)
+    assert result['answer'] == answer
+    assert result['grounding_validation']['valid']
+    assert result['grounding_validation']['parse_attempts'] == 1
+    assert len(client.calls) == 2
+    assert result['grounding_validation']['claims'][1]['text'] == answer.splitlines()[-1]
+    memory = ResearchMemory(mode='on')
+    MemoryStage(None).run(memory, user_message='Self-RAG?', nlu=nlu(), evidence=EVIDENCE,
+                          generated=result, reflect=reflect())
+    assert len(memory.verified_facts) == 1
+    assert memory.verified_facts[0]['source_chunk_ids'] == ['c1']
+    assert memory.verified_facts[0]['text'] == answer.splitlines()[-1]
+
+
+def test_omitted_unit_is_format_error_and_existing_repair_must_cover_every_unit():
+    answer = 'First [p1/c1].\nSecond [p2/c2].'
+    incomplete = json.dumps({'action': 'answer', 'claims': [{'id': 1, 'kind': 'paper', 'supported': True}]})
+    client = ScriptedClient(answer, incomplete, supported_audit(answer))
+    result = GenerateStage(client).run('question', nlu(), reflect(), EVIDENCE)
+    assert result['grounding_validation']['valid']
+    assert result['grounding_validation']['parse_attempts'] == 2
+    assert 'omitted answer unit IDs: [2]' in client.calls[-1][1]
+
+    failed = GenerateStage(ScriptedClient(answer, incomplete, incomplete)).run(
+        'question', nlu(), reflect(), EVIDENCE,
+    )
+    assert failed['grounding_validation']['failure_type'] == 'format'
+    assert failed['draft_answer'] == answer
+    assert '格式不完整' in failed['answer']
+    assert failed['citations'] == []

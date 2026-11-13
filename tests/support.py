@@ -3,17 +3,45 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
+
+WEB_HEADERS = {"X-PaperAgent": "workspace"}
+
+
+def wait_web_job(client, job):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        value = client.get("/api/jobs/" + job["id"]).json()
+        if value["status"] not in {"queued", "running"}:
+            return value
+        time.sleep(.01)
+    raise AssertionError("web job did not finish")
+
+
+def allow_guard(reason="paper question", **scope):
+    return {"action": "allow", "reason": reason,
+            "request": {"search_source": "unspecified", "result_count": None, "import_requested": False, **scope}}
+
+
+def general_nlu(query="RAG 是什么", intent="new_search"):
+    return {
+        "intent": intent,
+        "knowledge_mode": "general",
+        "standalone_query": query,
+        "needs_retrieval": False,
+        "reason": "foundation",
+        "resolved_references": [],
+        "constraints": [],
+        "comparison_targets": [],
+    }
 
 
 def supported_audit(answer):
-    return json.dumps(
-        {
-            "action": "answer",
-            "all_claims_covered": True,
-            "claims": [{"text": answer, "supported": True}],
-        }
-    )
+    return json.dumps({"action": "answer", "claims": [
+        {"id": i, "kind": "paper", "supported": True}
+        for i, line in enumerate((line for line in answer.splitlines() if line.strip()), 1)
+    ]})
 
 
 EVIDENCE = {
@@ -59,7 +87,7 @@ class FakeSearcher:
 
 def standard_client(**overrides):
     values = {
-        "Guardrails": json.dumps({"action": "allow", "reason": "paper question"}),
+        "Guardrails": json.dumps(allow_guard()),
         "NLU": json.dumps(
             {
                 "intent": "new_search",

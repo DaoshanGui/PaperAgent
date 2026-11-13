@@ -1,6 +1,7 @@
 """Standalone dense/sparse/RRF/Cross-Encoder retrieval services."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from retrieval.chunking import load_chunks
@@ -26,6 +27,24 @@ class HybridSearcher:
 
     def reset(self) -> None:
         self._chunks = None
+
+    def catalogue(self, excluded_titles: list[str]) -> list[dict]:
+        """One introduction per indexed paper, independent of chunk ranking."""
+        def normalize(text):
+            return re.sub(r'[^\w]', '', text.casefold())
+        excluded = {normalize(title) for title in excluded_titles}
+        grouped: dict[str, list[dict]] = {}
+        for chunk in self.chunks.values():
+            identities = (chunk['paper_id'], chunk['title'], chunk['title'].split(':', 1)[0])
+            if excluded.intersection(normalize(value) for value in identities):
+                continue
+            grouped.setdefault(chunk['paper_id'], []).append(chunk)
+        # These remain real chunk identities, so every returned paper can be cited.
+        result = []
+        for chunks in grouped.values():
+            introduction = sorted(chunks, key=lambda c: (c.get('section', '').casefold() != 'abstract', c['chunk_index']))[:2]
+            result.append({**introduction[0], 'introduction_chunks': introduction})
+        return result
 
     def _allowed(self, chunk: dict, filters: dict | None) -> bool:
         if not filters:

@@ -39,7 +39,7 @@ from eval.metrics import (
 from pipeline.client import NativeProviderClient
 from pipeline.memory import ResearchMemory
 from pipeline.orchestrator import ResearchPipeline
-from pipeline.stages import GuardrailsStage, NLUStage
+from pipeline.stages import GuardrailsStage, NLUStage, guardrail_intent
 from providers import detect_provider
 from retrieval.config import RetrievalConfig
 from retrieval.hybrid_search import HybridSearcher
@@ -131,12 +131,17 @@ def run_retrieval(
 
 
 def run_intent(client: Any, data_dir: Path) -> list[dict[str, Any]]:
+    guardrails = GuardrailsStage(client)
     stage = NLUStage(client)
     predictions: list[dict[str, Any]] = []
     for row in read_jsonl(Path(data_dir) / "I.jsonl"):
         before = _token_snapshot(client)
         try:
-            result = stage.run(row["query"], row.get("history", []), {})
+            history = row.get("history", [])
+            guard = guardrails.run(row["query"], {}, history)
+            intent = guardrail_intent(guard)
+            result = ({**guard, "intent": intent} if intent is not None
+                      else stage.run(row["query"], history, {}))
             predictions.append(
                 {
                     "id": row["id"],
@@ -260,7 +265,7 @@ def _pipeline_checks(
     else:
         retrieval_ok = not state.retrieval_state.get("needs_retrieval", False)
     answer_or_refusal_ok = result.action == expected_action
-    if expected_action == "answer" and row["needs_retrieval"]:
+    if expected_action in {"answer", "partial_answer"} and row["needs_retrieval"]:
         citations_ok = bool(citations) and truth.issubset(citations) and citations.issubset(
             evidence_ids
         )

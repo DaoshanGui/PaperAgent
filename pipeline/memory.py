@@ -10,6 +10,8 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from pipeline.usage import estimate_text_tokens
+
 MEMORY_MODES = frozenset({"off", "on", "compressed"})
 _ACTIVE_FIELDS = {
     "confirmed_papers": "papers",
@@ -209,6 +211,7 @@ class ResearchMemory:
         evidence: Sequence[Mapping[str, Any]],
         citations: Sequence[str],
         unresolved: bool = False,
+        partial_answer: bool = False,
         traceable_context: Sequence[Any] = (),
         generated: Mapping[str, Any] | None = None,
         turn_number: int | None = None,
@@ -262,7 +265,7 @@ class ResearchMemory:
                 [{"paper_id": item["paper_id"], "title": item["title"]} for item in used]
             )
             self.citations = valid_citations
-        if not unresolved:
+        if not unresolved or partial_answer:
             self._record_claims(generated or {}, evidence_by_id, valid_citations,
                                 turn_number if turn_number is not None else self.update_count + 1)
         message = (user_message or "").strip()
@@ -285,14 +288,15 @@ class ResearchMemory:
         audit = generated.get("grounding_validation", {})
         if not isinstance(audit, Mapping) or audit.get("valid") is not True:
             return
-        if audit.get("action") != "answer" or audit.get("all_claims_covered") is not True:
+        if audit.get("action") not in {"answer", "partial_answer"} or audit.get("all_claims_covered") is not True:
             return
         answer = generated.get("answer", "")
         claims = audit.get("claims", [])
         if not isinstance(answer, str) or not isinstance(claims, list):
             return
         for claim in claims:
-            if not isinstance(claim, Mapping) or claim.get("supported") is not True:
+            if (not isinstance(claim, Mapping) or claim.get("supported") is not True
+                    or claim.get("kind", "paper") != "paper"):
                 continue
             text = claim.get("text")
             if not isinstance(text, str) or not text.strip() or text not in answer:
@@ -456,5 +460,4 @@ class ResearchMemory:
         serialized = json.dumps(
             self.context(), ensure_ascii=False, sort_keys=True, default=str
         )
-        ascii_chars = sum(ord(char) < 128 for char in serialized)
-        return max(1, (ascii_chars + 3) // 4 + len(serialized) - ascii_chars)
+        return max(1, estimate_text_tokens(serialized))

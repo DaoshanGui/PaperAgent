@@ -2,9 +2,21 @@ from __future__ import annotations
 
 import pytest
 
+from retrieval.chunking import build_chunks_for_paper
 from retrieval.config import RetrievalConfig
 from retrieval.corpus import load_local_corpus
 from retrieval.manifest import IndexVersionError, load_manifest, write_manifest
+
+
+@pytest.mark.parametrize("heading", ["Method", "Methods", "Methodology", "2 Methods"])
+def test_method_heading_does_not_leave_method_passages_in_abstract(heading):
+    chunks = build_chunks_for_paper(
+        {"paper_id": "synthetic", "title": "Synthetic method"},
+        f"Abstract\nOverview of a synthetic method.\n{heading}\nRetrieval is triggered by a gate.\nResults\nThe accuracy is 71 percent.",
+    )
+    method = next(chunk for chunk in chunks if "triggered" in chunk["text"])
+    assert method["section"] in {"Method", "Methods", "Methodology"}
+    assert "Overview" not in method["text"]
 
 
 def test_duplicate_and_parse_failure_are_reported(tmp_path):

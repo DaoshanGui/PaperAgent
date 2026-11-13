@@ -17,7 +17,7 @@ from retrieval.dense_index import build_dense_index, search_dense
 from retrieval.hybrid_search import HybridSearcher
 from retrieval.manifest import build_manifest, write_manifest
 from retrieval.sparse_index import build_bm25_index
-from tests.support import EVIDENCE, supported_audit
+from tests.support import EVIDENCE, allow_guard, supported_audit
 
 FIXTURE_CORPUS = Path(__file__).parent / "fixtures" / "corpus"
 
@@ -27,7 +27,7 @@ def _json(value: dict[str, Any]) -> str:
 
 
 def _allow() -> str:
-    return _json({"action": "allow", "reason": "research-paper question"})
+    return _json(allow_guard('research-paper question'))
 
 
 def _nlu(query: str = "method") -> str:
@@ -134,7 +134,7 @@ def test_mock_e2e_updates_all_state_and_exact_stage_order() -> None:
         "Explain the method", state
     )
 
-    assert result.answer == "The method is supported [p1/c1]"
+    assert result.answer == "The method is supported [1]\n\n参考文献\n[1] Paper One；fixture://p1"
     assert result.citations == ["c1"]
     assert [stage.stage for stage in result.trace.stages] == list(STAGE_NAMES)
     assert result.trace.status == "ok"
@@ -150,7 +150,7 @@ def test_mock_e2e_updates_all_state_and_exact_stage_order() -> None:
     assert state.retrieval_state["attempts"][0]["evidence_ids"] == ["c1"]
     assert state.research_memory["active"]["citations"] == ["c1"]
     fact = state.research_memory["facts"][0]
-    assert fact["text"] == result.answer
+    assert fact["text"] == "The method is supported [p1/c1]"
     assert fact["created_turn"] == fact["last_used_turn"] == 1
     assert state.research_memory["summary"] == []
     assert state.messages[-2:] == [
@@ -187,7 +187,7 @@ def test_two_turns_use_token_deltas_and_prior_history() -> None:
     assert state.total_input_tokens == client.input_tokens > first_tokens[0]
     assert state.total_output_tokens == client.output_tokens > first_tokens[1]
     nlu_input = state.turn_traces[1].stages[1].input
-    assert nlu_input["history"][-1]["content"] == "First answer [p1/c1]"
+    assert nlu_input["history"][-1]["content"].startswith("First answer [1]\n\n参考文献")
 
 
 def test_second_retrieval_preserves_lineage_and_hard_limit() -> None:
@@ -234,18 +234,7 @@ def test_guardrail_refusal_and_meta_route_keep_complete_trace() -> None:
 
     meta_client = ScriptedClient(
         {
-            "Guardrails": _allow(),
-            "NLU": _json(
-                {
-                    "intent": "meta",
-                    "standalone_query": "What can you do?",
-                    "resolved_references": [],
-                    "needs_retrieval": False,
-                    "reason": "agent capability question",
-                    "constraints": [],
-                    "comparison_targets": [],
-                }
-            ),
+            "Guardrails": _json({"action": "introduce", "reason": "agent capability question"}),
         }
     )
     meta = ResearchPipeline(client=meta_client, searcher=FakeSearcher()).run(
@@ -253,7 +242,7 @@ def test_guardrail_refusal_and_meta_route_keep_complete_trace() -> None:
     )
     assert meta.action == "answer"
     assert meta.citations == []
-    assert meta_client.calls == ["Guardrails", "NLU"]
+    assert meta_client.calls == ["Guardrails"]
     assert [stage.stage for stage in meta.trace.stages] == list(STAGE_NAMES)
 
 
@@ -281,7 +270,7 @@ def test_retrieval_and_provider_failures_degrade_without_losing_state() -> None:
     assert provider_result.trace.status == "degraded"
     assert provider_result.citations == []
     assert provider_result.trace.stages[-2].status == "degraded"
-    assert "无法生成" in provider_result.answer
+    assert "生成或校验失败" in provider_result.answer
 
 
 def test_invalid_persisted_memory_is_reset_and_traced() -> None:

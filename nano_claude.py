@@ -8,6 +8,7 @@ Usage:
 Options:
   -p, --print          Non-interactive: run prompt and exit (also --print-output)
   -m, --model MODEL    Override model
+  --online            Enable arXiv literature search
   --accept-all         Never ask permission (dangerous)
   --verbose            Show thinking + token counts
   --coding             Use the inherited coding-agent loop instead of research mode
@@ -22,7 +23,7 @@ Slash commands in REPL:
   /load [f]   Load session from file
   /history    Print conversation history
   /context    Show context window usage
-  /trace [id] Show one seven-stage pipeline trace
+  /trace [id] [--full] Show stage summary or complete trace
   /corpus     Show corpus and index status
   /memory [mode] Show memory or set off/on/compressed
   /cost       Show API cost this session
@@ -483,6 +484,10 @@ def repl(
     research_client_override=None,
     research_searcher=None,
 ):
+    if config.get("research_mode", True) and not config.get("verbose"):
+        # The model libraries read these settings when first imported.
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        os.environ.setdefault("HF_HUB_VERBOSITY", "error")
     from agent import (
         AgentState,
         PermissionRequest,
@@ -540,7 +545,13 @@ def repl(
                 research_config = deepcopy(config)
             result = research_pipeline.run(user_input, state)
             print(clr("\n╭─ Research Agent ● ─────────────────────────", "dim"))
-            print(result.answer)
+            if _RICH and console.is_terminal:
+                body, separator, references = result.answer.rpartition("\n\n参考文献\n")
+                console.print(Markdown(body if separator else result.answer))
+                if separator:
+                    print("\n参考文献\n" + references)
+            else:
+                print(result.answer)
             if verbose:
                 print(clr(f"  [trace: {result.trace.turn_id}; action: {result.action}]", "dim"))
             print(clr("╰──────────────────────────────────────────────", "dim"))
@@ -598,8 +609,9 @@ def repl(
     while True:
         try:
             cwd_short = Path.cwd().name
-            prompt = clr(f"\n[{cwd_short}] ", "dim") + clr("❯ ", "cyan", "bold")
-            user_input = input(prompt).strip()
+            # Readline/libedit uses the prompt width to redraw recalled input.
+            print()
+            user_input = input(f"[{cwd_short}] > ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             ok("Goodbye!")
@@ -630,6 +642,7 @@ def main():
                         dest="print_mode", action="store_true",
                         help="Non-interactive mode: run prompt and exit")
     parser.add_argument("-m", "--model", help="Override model")
+    parser.add_argument("--online", action="store_true", help="Enable arXiv literature search")
     parser.add_argument("--accept-all", action="store_true",
                         help="Never ask permission (accept all operations)")
     parser.add_argument("--verbose", action="store_true",
@@ -658,6 +671,7 @@ def main():
 
     # Apply CLI overrides first (so key check uses the right provider)
     config["research_mode"] = not args.coding
+    config["online_enabled"] = args.online
     if args.model:
         config["model"] = args.model.replace(":", "/", 1)
     if args.accept_all:
