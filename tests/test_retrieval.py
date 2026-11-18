@@ -65,7 +65,7 @@ def test_retrieve_invalid_id_and_context(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('field,value', [
     ('dense_top_k', 99), ('sparse_top_k', 99), ('rrf_k', 30),
-    ('rerank_top_n', 40), ('result_top_k', 9), ('random_seed', 123),
+    ('rerank_top_n', 25), ('result_top_k', 9), ('random_seed', 123),
     ('max_second_retrievals', 2), ('batch_size', 4),
 ])
 def test_searcher_cache_uses_complete_configuration(tmp_path, field, value):
@@ -77,3 +77,48 @@ def test_searcher_cache_uses_complete_configuration(tmp_path, field, value):
     assert changed is not original
     assert getattr(changed.config, field) == value
     assert hybrid_module.get_searcher(replace(config)) is original
+
+
+def test_fusion_keeps_a_strong_single_channel_hit_above_shared_tail_hits():
+    dense = ['semantic-best'] + [f'd{i}' for i in range(18)] + ['shared-tail']
+    sparse = ['keyword-best'] + [f's{i}' for i in range(18)] + ['shared-tail']
+    old = dict(reciprocal_rank_fusion([dense, sparse], k=60))
+    assert old['shared-tail'] > old['semantic-best']
+    ranked = dict(reciprocal_rank_fusion([dense, sparse], k=RetrievalConfig().rrf_k))
+    assert ranked['semantic-best'] > ranked['shared-tail']
+    assert ranked['keyword-best'] > ranked['shared-tail']
+
+
+def test_default_hybrid_retains_both_channels_until_reranking(monkeypatch, tmp_path):
+    searcher = HybridSearcher(RetrievalConfig(corpus_dir=tmp_path))
+    dense_ids = [f'd{i}' for i in range(20)]
+    sparse_ids = [f's{i}' for i in range(20)]
+    searcher._chunks = {cid: {'chunk_id': cid, 'paper_id': 'p', 'title': 'Example', 'text': cid}
+                        for cid in dense_ids + sparse_ids}
+    monkeypatch.setattr(hybrid_module, 'search_dense', lambda *a, **kw: [(c, 1) for c in dense_ids])
+    monkeypatch.setattr(hybrid_module, 'search_sparse', lambda *a, **kw: [(c, 1) for c in sparse_ids])
+
+    def rerank(query, candidates, top_k, **kwargs):
+        assert query == 'English query' and top_k == 40
+        assert all(text.startswith('Title: Example\nSection: ') for _, text in candidates)
+        assert {cid for cid, _ in candidates} == set(dense_ids + sparse_ids)
+        # Evidence ranked last by one channel can still be best for the reranker.
+        return [('d19', 10), ('s19', 9)]
+
+    monkeypatch.setattr(hybrid_module, 'rerank', rerank)
+    hits = searcher.search('query', sparse_query='English query', top_k=2)
+    assert [hit['chunk_id'] for hit in hits] == ['d19', 's19']
+
+
+def test_hybrid_rerank_combines_both_ranks_before_taking_top_k(monkeypatch):
+    searcher = HybridSearcher(RetrievalConfig())
+    pool = [dict(chunk_id=cid, title=cid, text='source text', rrf_score=1/rank)
+            for rank, cid in enumerate('abcdef', 1)]
+    def score(query, pairs, top_k, **kwargs):
+        return list(zip('cbdefa', range(6, 0, -1)))[:top_k]
+    monkeypatch.setattr(hybrid_module, 'rerank', score)
+    hits = searcher.rerank_candidates('question', pool, 2)
+    assert [hit['chunk_id'] for hit in hits] == ['c', 'b']
+    assert hits[0]['rerank_score'] == 6
+    assert hits[0]['score'] == pytest.approx(.5 / 6 + .5 / 8)
+    assert hits[0]['text'] == 'source text'

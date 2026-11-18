@@ -53,7 +53,7 @@ sudo apt update
 sudo apt install -y python3 python3-venv python3-pip git
 mkdir -p ~/projects
 cd ~/projects
-git clone https://github.com/1968097126/PaperAgent.git
+git clone https://github.com/DaoshanGui/PaperAgent.git
 cd PaperAgent
 python3 -m venv --prompt paperagent .venvs/paperagent
 source .venvs/paperagent/bin/activate
@@ -261,53 +261,33 @@ python -m corpus.build_index \
 | `tests/` | 自动化测试 |
 | `docs/` | 记忆设计与评测说明 |
 
-## 9. 运行测试与评测
+## 9. 评测结果
 
-自动化测试：
+### 9.1 论文检索
 
-```bash
-python -m pip install -r requirements-dev.txt
-python -m pytest -q
-```
+在示例论文库的 **50 道验证题**上，混合召回比纯稠密召回多覆盖了 **4.74 个百分点**的相关段落。在相同的混合候选上，重排序又将覆盖率从 **34.94% 提高到 39.98%**。
 
-只检查网页相关功能：`python -m pytest tests/test_web.py -q`。这组测试使用离线模型响应，覆盖会话恢复、原文导入、索引切换、引用渲染和请求校验，不调用付费 API。后端使用 [FastAPI](https://fastapi.tiangolo.com/)，复用 `ResearchPipeline`；新增前端时也可以直接调用 `/api/` 下的接口，接口定义见 `/openapi.json`。写入请求需要 `X-PaperAgent: workspace` 请求头。
+| 前五个结果的选取方式 | 相关段落覆盖率（Recall@5） | 排序质量（nDCG@5） | 原标注段落命中率 |
+| --- | ---: | ---: | ---: |
+| 纯稠密召回 | 30.20% | 0.5656 | 56% |
+| 混合召回 | 34.94% | 0.5815 | 60% |
+| 纯稠密召回＋重排序 | 38.78% | 0.6916 | 76% |
+| **混合召回＋重排序** | **39.98%** | **0.6994** | **74%** |
 
-检查多轮证据追问：
+100 道题按论文分成两组，50 题选参数，另外 50 题得到上表结果。DeepSeek V4 Pro 给候选池中的 5,059 个“问题、段落”组合评了相关程度。Recall@5 衡量前五个结果覆盖了候选池中多少相关段落，按题取平均。nDCG@5 还考虑段落顺序，能直接回答问题的段落越靠前，分数越高。
 
-```bash
-python -m pytest tests/test_conversation_evidence.py -q
-python -m eval.run_conversation_checks --dry-run
-python -m eval.run_conversation_checks --model deepseek-flash
-```
+重排序复用英文检索词，把论文标题、章节和正文一起交给模型打分，再等权合并模型名次与召回名次。两种召回都使用重排序时，混合方案的覆盖率领先 **1.20 个百分点**。如果每题只认原先标注的一个段落，纯稠密方案命中 38 题，混合方案命中 37 题。
 
-第一条使用离线合成场景。最后一条使用两篇虚构论文、合成历史、真实检索模型和 API，检查引用追问、跨话题追问、错误旧结论纠正和证据不足。它不会读取你的会话或论文库，会消耗 API 额度；失败时返回非零退出码，详细记录保存在 `eval/results/conversation-checks/`。可用 `--case partial` 只重跑一个场景。
+### 9.2 多轮问答与 Token 用量
 
-以下评测使用项目提供的示例论文。先完成第 2～3 节，再校验数据：
+在 **38 组对话、220 轮提问**中，两版 DeepSeek Flash 使用相同的论文片段。优化后，平均每轮输入和输出合计从 **15,259 Token 降到 10,164 Token，减少 33.39%**。这个数字包含问答、证据复核、格式修复和记忆压缩的调用。独立评分模型 DeepSeek V4 Pro 的用量另计。
 
-```bash
-python -m eval.validate_datasets
-python -m eval.long_memory_data --validate-only
-```
+通过回答质量与依据检查的轮次从 **196/220 增至 203/220**。应拒答的 24 轮两版均正确拒答。在应当作答的 182 轮里，误拒从 **10 轮增至 17 轮**，其中计入了生成或复核失败。
 
-运行完整问答评测：
+| 组件检查 | 实测结果 | 判定方式 |
+| --- | ---: | --- |
+| 意图分类 | 77/100 | 按原五类标签计分。其中 20 道助手相关问题沿用旧标签；单看其余四类为 77/80 |
+| 追问改写 | 40/46 | 改写保留了题目标注的全部实体、指代和约束 |
+| 问题范围判断 | 55/55 | 入口选择的放行、澄清或拒答动作与标注一致 |
 
-```bash
-python -m eval.run_rebuild --suite all --device cpu --output-dir eval/results/my-run
-```
-
-比较 BM25 使用原查询与英文查询的检索效果：
-
-```bash
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false python -m eval.compare_sparse_queries --output-dir eval/results/my-sparse-query-run --device cpu
-```
-
-长对话记忆评测先检查计划，再跑一组对话：
-
-```bash
-python -m eval.run_long_memory --dry-run
-python -m eval.run_long_memory --suite replay --model deepseek-flash --conversation-limit 1 --output-dir eval/results/long-memory-pilot
-```
-
-运行全部对话时去掉 `--conversation-limit 1`；测试完整问答流程时将 `--suite replay` 改为 `--suite e2e`。记忆分组和结果文件的读法见[记忆设计与评测](docs/memory.md)。
-
-数据校验和 `--dry-run` 不调用 API，其余评测会消耗 API 额度。结果保存在各自的 `--output-dir` 中；中断后用相同命令继续，修改代码、数据或配置后使用新目录。
+评测环境、复现命令和指标文件见[评测指南](docs/evaluation.md)。

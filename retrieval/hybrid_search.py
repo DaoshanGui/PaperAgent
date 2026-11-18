@@ -8,7 +8,7 @@ from retrieval.chunking import load_chunks
 from retrieval.config import RetrievalConfig
 from retrieval.dense_index import search_dense
 from retrieval.fuse import reciprocal_rank_fusion
-from retrieval.rerank import rerank
+from retrieval.rerank import blend_ranks, passage_with_context, rerank
 from retrieval.sparse_index import search_sparse
 
 
@@ -97,12 +97,18 @@ class HybridSearcher:
     def rerank_candidates(self, query: str, candidates: list[dict], top_k: int | None = None) -> list[dict]:
         top_k = top_k or self.config.result_top_k
         by_id = {item["chunk_id"]: item for item in candidates}
+        if not candidates:
+            return []
+        hybrid = all(item.get("rrf_score") is not None for item in candidates)
+        passages = [(cid, passage_with_context(item) if hybrid else item["text"]) for cid, item in by_id.items()]
         ranked = rerank(
-            query, [(item["chunk_id"], item["text"]) for item in candidates], top_k,
+            query, passages, len(passages) if hybrid else top_k,
             model_name=self.config.reranker_model, device=self.config.device,
             cache_dir=self.config.cache_dir,
         )
-        return [{**by_id[chunk_id], "rerank_score": score, "score": score} for chunk_id, score in ranked]
+        raw_scores = dict(ranked)
+        final = blend_ranks(by_id, raw_scores) if hybrid else ranked
+        return [{**by_id[cid], "rerank_score": raw_scores[cid], "score": score} for cid, score in final[:top_k]]
 
     def search(self, query: str, top_k: int | None = None, *,
                mode: str = "hybrid_rerank", filters: dict | None = None,
@@ -115,7 +121,7 @@ class HybridSearcher:
         candidates = self.candidates(query, mode="dense" if mode == "dense" else "hybrid",
                                      filters=filters, sparse_query=sparse_query)
         if mode == "hybrid_rerank":
-            return self.rerank_candidates(query, candidates, top_k)
+            return self.rerank_candidates(sparse_query or query, candidates, top_k)
         return candidates[:top_k]
 
     def retrieve(self, chunk_id: str, context: int = 1) -> dict | None:

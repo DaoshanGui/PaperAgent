@@ -85,9 +85,9 @@ class ContextCheckingModel:
             # Deliberately retain the incomplete rewrite from the reported failure.
             # Downstream stages must still receive the question's conversational referent.
             return dumps({"intent": case["intent"], "knowledge_mode": "paper",
-                          "standalone_query": "Which part of the paper supports that answer?",
+                          "standalone_query": case.get("rewritten_query", "Which part of the paper supports that answer?"),
                           "needs_retrieval": True, "reason": "evidence follow-up",
-                          "resolved_references": [], "constraints": [], "comparison_targets": []})
+                          "resolved_references": case.get("resolved_references", []), "constraints": [], "comparison_targets": []})
         if stage in {"Reflect", "Generate"}:
             context = json_field(prompt, "Conversation context") if "Conversation context: " in prompt else {}
             evidence = json_field(prompt, "Evidence")
@@ -151,7 +151,7 @@ def test_synthetic_evidence_followups_preserve_targets(layout, memory_mode):
     for name, prompt in model.calls:
         if name in {"Reflect", "Generate"}:
             context = json_field(prompt, "Conversation context")
-            assert context["history"] == case["history"]
+            assert context["history"] == ([] if case["intent"] == "new_search" else case["history"])
             assert context["user_message"] == case["question"]
 
 
@@ -212,3 +212,32 @@ def test_web_restored_evidence_followup_keeps_private_context_out_of_response(tm
         assert "history" not in dumps(job["result"])
         assert "Conversation context" not in dumps(job["result"])
     assert len(models) == 1
+
+
+def test_follow_up_recalls_old_paper_claim_without_sending_unrelated_memory():
+    from pipeline.memory import ResearchMemory
+
+    case = scenario('direct', 103)
+    first, second = case['records']
+    case['history'] += [{'role': role, 'content': 'A recent unrelated RAG explanation'}
+                        for _ in range(4) for role in ('user', 'assistant')]
+    case['rewritten_query'] = f"Which passages in {first['title']} support the earlier conclusion?"
+    case['resolved_references'] = [first['title']]
+    memory = ResearchMemory(mode='on', confirmed_papers=[
+        {'paper_id': p['paper_id'], 'title': p['title']} for p in (first, second)
+    ], verified_facts=[
+        {'id': f'f{i}', 'text': p['text'], 'kind': 'audited_claim', 'source_paper_ids': [p['paper_id']],
+         'source_chunk_ids': [p['chunk_id']], 'created_turn': 1, 'last_used_turn': 1}
+        for i, p in enumerate((first, second))
+    ])
+    model = ContextCheckingModel(case)
+    state = AgentState(messages=case['history'].copy(), research_memory=memory.to_dict(), memory_mode='on')
+    result = ResearchPipeline(client=model, searcher=FakeSearcher([case['records']])).run(case['question'], state)
+    assert result.action == 'answer'
+    assert first['text'] in result.answer
+    contexts = [json_field(prompt, 'Conversation context') for stage, prompt in model.calls
+                if stage in ('Reflect', 'Generate')]
+    assert len(contexts) == 2 and contexts[0] == contexts[1]
+    assert contexts[0]['history'] == case['history'][-6:]
+    assert contexts[0]['recalled_facts'] == [{'text': first['text'], 'source_paper_ids': [first['paper_id']]}]
+    assert second['text'] not in dumps(contexts[0])

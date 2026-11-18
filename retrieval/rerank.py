@@ -11,6 +11,18 @@ from retrieval.model_versions import MODEL_REVISIONS
 _models: dict[tuple[str, str, str], CrossEncoder] = {}
 
 
+def passage_with_context(chunk: dict) -> str:
+    return f"Title: {chunk['title']}\nSection: {chunk.get('section', '')}\nPassage: {chunk['text']}"
+
+
+def blend_ranks(initial, ranked, retrieval_weight=0.5):
+    """Combine one-based ranks. Break equal scores by chunk ID."""
+    positions = {cid: rank for rank, cid in enumerate(initial, 1)}
+    scores = [(cid, (1 - retrieval_weight) / (5 + rank) + retrieval_weight / (5 + positions[cid]))
+              for rank, cid in enumerate(ranked, 1)]
+    return sorted(scores, key=lambda hit: (-hit[1], hit[0]))
+
+
 def get_reranker(
     model_name: str = "BAAI/bge-reranker-base",
     device: str = "cpu",

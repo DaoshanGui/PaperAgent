@@ -80,7 +80,7 @@ def test_retry_uses_new_translation_and_traces_both_queries():
     assert seen == [('WebArena 如何复现？', 'How is WebArena reproduced?'),
                     ('WebArena 环境如何配置？', 'How is the WebArena environment configured?')]
     assert result.attempts[1].to_dict()['sparse_query'] == seen[1][1]
-    assert searcher.rerank_calls[1][0] == seen[1][0]
+    assert [call[0] for call in searcher.rerank_calls] == [english for _, english in seen]
     assert [stage.input['sparse_query'] for stage in trace.stages if stage.stage == 'Retrieve'] == [x[1] for x in seen]
 
 

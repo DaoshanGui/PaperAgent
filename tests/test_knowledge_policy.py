@@ -112,6 +112,18 @@ def test_final_reflection_can_limit_answer_to_supported_part():
     assert result["missing_information"] == "No accuracy measurement"
 
 
+def test_reflection_repairs_unknown_generation_evidence_without_accepting_invented_ids():
+    client = SequenceClient(
+        json.dumps({**partial_decision(), 'evidence_ids': ['not-retrieved']}),
+        json.dumps({**partial_decision(), 'evidence_ids': [EVIDENCE['chunk_id']]}),
+    )
+    result = ReflectStage(client).run('method and accuracy', [EVIDENCE], 2, 1)
+    assert result['action'] == 'partial_answer'
+    assert result['evidence_ids'] == [EVIDENCE['chunk_id']]
+    assert result['parse_attempts'] == 2
+    assert 'evidence_ids must select nonempty supplied chunk IDs' in client.calls[1][1]
+
+
 def test_partial_answer_preserves_only_paper_claims_and_records_unresolved_question():
     background = "RAG retrieves documents."
     paper = "The method uses evidence [p1/c1]."
@@ -264,7 +276,9 @@ def test_second_search_keeps_original_question_and_first_search_evidence():
     assert result.evidence == [EVIDENCE]
     assert result.attempts[1].evidence == []
     assert "Query: method and accuracy" in client.calls[1][1]
-    assert '"chunk_id": "c1"' in client.calls[1][1]
+    evidence = json.loads(client.calls[1][1].split("\nEvidence: ", 1)[1])
+    assert evidence[0]["chunk_id"] == "c1"
+    assert evidence[0]["text"] == EVIDENCE["text"]
 
 
 def test_term_follow_up_generator_receives_earlier_answer_across_topic_change():

@@ -99,29 +99,29 @@ def test_api_success_is_atomic_smaller_and_preserves_provenance_and_recent_facts
         RuntimeError("provider offline"),
         {"summaries": []},
         {"summaries": [{"text": "claim", "input_ids": ["fact:invented"]}]},
-        {"summaries": [{"text": "claim", "input_ids": ["fact:f0"]}]},
+        {"summaries": [{"text": "claim", "input_ids": ["m0"]}]},
         {
             "summaries": [
-                {"text": "claim", "input_ids": ["fact:f0", "fact:f0", "fact:f1"]}
+                {"text": "claim", "input_ids": ["m0", "m0", "m1"]}
             ]
         },
         {
             "summaries": [
-                {"text": "claim [fake/chunk]", "input_ids": ["fact:f0", "fact:f1"]}
+                {"text": "claim [fake/chunk]", "input_ids": ["m0", "m1"]}
             ]
         },
         {
             "summaries": [
                 {
                     "text": "claim",
-                    "input_ids": ["fact:f0", "fact:f1"],
+                    "input_ids": ["m0", "m1"],
                     "source_chunk_ids": ["invented"],
                 }
             ]
         },
         {
             "summaries": [
-                {"text": "long text " * 1000, "input_ids": ["fact:f0", "fact:f1"]}
+                {"text": "long text " * 1000, "input_ids": ["m0", "m1"]}
             ]
         },
     ],
@@ -162,12 +162,12 @@ def test_bad_proposals_do_not_delete_history_or_call_audit(proposal):
             ],
         },
         lambda d: {**d, "inputs": [*d["inputs"], d["inputs"][0]]},
-        lambda d: {**d, "inputs": [{"id": "fact:f0", "preserved": True}]},
+        lambda d: {**d, "inputs": [{"id": "m0", "preserved": True}]},
         lambda d: {
             **d,
             "inputs": [
-                {"id": "fact:f0", "preserved": False},
-                {"id": "fact:f1", "preserved": True},
+                {"id": "m0", "preserved": False},
+                {"id": "m1", "preserved": True},
             ],
         },
     ],
@@ -234,7 +234,7 @@ def test_existing_summaries_can_be_merged_without_losing_original_source_ids():
             "text": "Old result under X. " * 30,
             "source_fact_ids": ["f-older"],
             "source_chunk_ids": ["c-older"],
-            "source_paper_ids": ["p-older"],
+            "source_paper_ids": ["p", "p-older"],
             "created_turn": 1,
         }
     ]
@@ -243,6 +243,52 @@ def test_existing_summaries_can_be_merged_without_losing_original_source_ids():
     assert value.summary[0]["source_fact_ids"] == ["f-older", "f0", "f1"]
     assert value.summary[0]["source_chunk_ids"] == ["c-older", "c0", "c1"]
     assert value.summary[0]["input_summary_ids"] == ["s-old"]
+
+
+def test_compression_uses_short_ids_but_retains_source_mapping_locally():
+    value = memory()
+    client = CompressClient()
+    assert SemanticMemoryCompressor(client).run(value)
+    assert [item["id"] for item in client.inputs] == ["m0", "m1"]
+    assert all(set(item) == {"id", "text", "source_paper_ids"} for item in client.inputs)
+    assert value.last_semantic_compression["input_ids"] == ["fact:f0", "fact:f1"]
+    assert value.summary[0]["source_chunk_ids"] == ["c0", "c1"]
+
+
+def test_existing_summaries_are_not_recompressed_without_new_eligible_facts():
+    value = memory()
+    client = CompressClient()
+    compressor = SemanticMemoryCompressor(client)
+    assert compressor.run(value)
+    value.compression_token_threshold = 1
+    value.update_count += 1
+    before = deepcopy(value.context())
+    assert compressor.run(value) is False
+    assert value.context() == before
+    assert len(client.calls) == 2
+    assert value.last_semantic_compression["reason"] == "no_new_history"
+
+
+def test_new_facts_are_not_starved_by_a_full_batch_of_summaries():
+    value = memory()
+    value.summary = [{"id": "s-old", "kind": "semantic_summary", "text": "Old result under X. " * 30,
+                      "source_fact_ids": ["older"], "source_chunk_ids": ["older"], "source_paper_ids": ["p"]}]
+    client = CompressClient()
+    assert SemanticMemoryCompressor(client, max_items=1).run(value)
+    assert value.last_semantic_compression["input_ids"] == ["fact:f0"]
+    assert len(value.verified_facts) == 5
+    assert value.summary[0]["id"] == "s-old"
+
+
+def test_unrelated_paper_summaries_are_not_sent_to_the_model_or_rewritten():
+    value = memory()
+    old = {"id": "s-other", "kind": "semantic_summary", "text": "Other result under Y.",
+           "source_fact_ids": ["other-fact"], "source_chunk_ids": ["other-chunk"], "source_paper_ids": ["other"]}
+    value.summary = [deepcopy(old)]
+    client = CompressClient()
+    assert SemanticMemoryCompressor(client).run(value)
+    assert value.summary[0] == old
+    assert all(item["source_paper_ids"] == ["p"] for item in client.inputs)
 
 
 def test_current_summary_is_protected_and_batch_limit_leaves_other_history_intact():

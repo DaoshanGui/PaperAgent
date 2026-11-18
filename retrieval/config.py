@@ -29,8 +29,11 @@ class RetrievalConfig:
     random_seed: int = 42
     dense_top_k: int = 20
     sparse_top_k: int = 20
-    rrf_k: int = 60
-    rerank_top_n: int = 20
+    # With 20 hits per channel, k=60 lets any shared tail hit outrank a
+    # single-channel first hit. Preserve head-rank differences during fusion.
+    rrf_k: int = 5
+    # Keep both channels' candidates until the cross-encoder has scored them.
+    rerank_top_n: int = 40
     result_top_k: int = 5
     max_second_retrievals: int = 1
     index_version: int = INDEX_FORMAT_VERSION

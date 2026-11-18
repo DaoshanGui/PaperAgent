@@ -34,8 +34,11 @@ class SemanticMemoryCompressor:
     def _inputs(self, memory: ResearchMemory) -> list[dict[str, Any]]:
         facts, summaries = memory.semantic_candidates()
         inputs: list[dict[str, Any]] = []
-        # Include prior summaries first so long-running sessions can merge them.
-        for category, items in (("summary", summaries), ("fact", facts)):
+        papers = {paper for item in facts for paper in item["source_paper_ids"]}
+        related_summaries = [item for item in summaries if papers.intersection(item["source_paper_ids"])]
+        # Make progress on newly eligible facts first. Only revisit a summary
+        # when there is new history about its papers; unrelated summaries stay put.
+        for category, items in (("fact", facts), ("summary", related_summaries)):
             for item in items:
                 candidate = {
                     "id": f"{category}:{item['id']}",
@@ -75,6 +78,8 @@ class SemanticMemoryCompressor:
             report["reason"] = "no_client"
         elif budget["status"] == "no_eligible_facts":
             report["reason"] = "no_eligible_history"
+        elif not budget["semantic_candidate_ids"]:
+            report["reason"] = "no_new_history"
         else:
             report["reason"] = "ready"
         if report["reason"] != "ready":
@@ -90,6 +95,11 @@ class SemanticMemoryCompressor:
             report["reason"] = "input_limit"
             memory.last_semantic_compression = report
             return False
+        aliases = {f"m{index}": item["id"] for index, item in enumerate(inputs)}
+        prompt_inputs = [
+            {"id": alias, "text": item["text"], "source_paper_ids": item["source_paper_ids"]}
+            for alias, item in zip(aliases, inputs)
+        ]
         fingerprint = hashlib.sha256(
             _json(
                 {
@@ -136,19 +146,20 @@ class SemanticMemoryCompressor:
                 "Use only the supplied inputs. Preserve every distinct conclusion, limitation, condition, "
                 "negation, numerical result, comparison, and disagreement; remove repetition and wording overhead. "
                 "Do not upgrade uncertainty or infer new facts. Keep paper names when needed to distinguish results. "
-                'Return ONLY JSON {"summaries":[{"text":"concise summary","input_ids":["fact:..."]}]}. '
+                'Return ONLY JSON {"summaries":[{"text":"concise summary","input_ids":["m0"]}]}. '
                 "Assign each input ID to exactly one summary; cover ALL inputs. No other keys. "
                 "Do not put citation tokens such as [paper/chunk] in text; code attaches original sources. "
                 "If faithful shortening is impossible, preserve meaning even if the result is too long.\n"
                 f"Current memory estimate: {before}; target: {memory.compression_token_threshold}. "
                 "Only the following history may be replaced; protected memory is not included.\n"
-                f"Inputs: {_json(inputs)}"
+                f"Inputs: {_json(prompt_inputs)}"
             )
             proposal = self._complete("MemoryCompress", prompt, report)
             summaries = self._validate_proposal(
                 proposal,
                 inputs,
                 turn_number if turn_number is not None else memory.update_count,
+                aliases,
             )
             fact_ids = {
                 item["id"].removeprefix("fact:")
@@ -180,12 +191,12 @@ class SemanticMemoryCompressor:
                 "qualifiers, limitations, negations, numerical results, comparisons and disagreements. "
                 "For each input, verify ALL of its material information remains in its assigned summary. "
                 'Return ONLY JSON {"summaries":[{"index":0,"supported":true,"qualifiers_preserved":true}],'
-                '"inputs":[{"id":"fact:...","preserved":true}]}. '
+                '"inputs":[{"id":"m0","preserved":true}]}. '
                 "Enumerate every summary index and every input ID exactly once; use false when uncertain.\n"
-                f"Original inputs: {_json(inputs)}\nProposed replacement: {_json(proposal)}"
+                f"Original inputs: {_json(prompt_inputs)}\nProposed replacement: {_json(proposal)}"
             )
             audit = self._complete("MemoryCompressAudit", audit_prompt, report)
-            self._validate_audit(audit, len(summaries), report["input_ids"])
+            self._validate_audit(audit, len(summaries), list(aliases))
             # Atomic commit after provenance checks, size check AND semantic audit.
             memory.verified_facts = trial.verified_facts
             memory.summary = trial.summary
@@ -235,6 +246,7 @@ class SemanticMemoryCompressor:
         proposal: dict[str, Any],
         inputs: list[dict[str, Any]],
         turn: int,
+        aliases: dict[str, str],
     ) -> list[dict[str, Any]]:
         if set(proposal) != {"summaries"}:
             raise ValueError("proposal must contain only summaries")
@@ -260,6 +272,9 @@ class SemanticMemoryCompressor:
                 or not all(isinstance(key, str) for key in ids)
             ):
                 raise ValueError("input_ids must be a nonempty string list")
+            if any(key not in aliases for key in ids):
+                raise ValueError("unknown input identity")
+            ids = [aliases[key] for key in ids]
             if (
                 len(set(ids)) != len(ids)
                 or used.intersection(ids)
@@ -321,4 +336,4 @@ class SemanticMemoryCompressor:
 
 
 def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

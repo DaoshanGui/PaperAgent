@@ -25,3 +25,9 @@ corpus/acquisition_report.json
 eval/results/
 eval/review/*/
 artifacts/
+
+# Local evaluation reports
+/docs/results.json
+/docs/sparse-query-results.json
+/docs/component-evaluation.json
+/docs/token-efficiency.json

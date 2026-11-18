@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -148,6 +149,16 @@ class ResearchPipeline:
         self.refiner.on_event = handler
         if isinstance(self.client, NativeProviderClient):
             self.client.on_event = handler
+
+    def _question_context(self, user_message, history, nlu, memory):
+        # Active focus contains only the latest papers. The corpus registry resolves
+        # older paper IDs still retained in historical facts and summaries.
+        titles = {}
+        if nlu.get('intent') == 'follow_up' and self.config.papers_meta_path.exists():
+            titles = {paper['paper_id']: paper['title']
+                      for line in self.config.papers_meta_path.read_text(encoding='utf-8').splitlines() if line.strip()
+                      for paper in [json.loads(line)]}
+        return question_context(user_message, history, nlu=nlu, memory=memory, paper_titles=titles)
 
     def _emit(self, kind, **data):
         if self.on_event is not None:
@@ -380,7 +391,7 @@ class ResearchPipeline:
             elif nlu["needs_retrieval"]:
                 refinement = self._refine(
                     trace, nlu["standalone_query"], nlu.get("sparse_query_en"),
-                    context=question_context(user_message, history),
+                    context=self._question_context(user_message, history, nlu, memory_context),
                 )
                 evidence = refinement.evidence
                 reflection = refinement.reflection
@@ -416,7 +427,10 @@ class ResearchPipeline:
                 "reflection": reflection,
                 "evidence_ids": [item["chunk_id"] for item in evidence],
             },
-            lambda: self.generate.run(user_message, nlu, reflection, evidence, history=history),
+            lambda: self.generate.run(
+                user_message, nlu, reflection, evidence, history=history,
+                context=self._question_context(user_message, history, nlu, memory_context),
+            ),
             generated_fallback,
         )
         self._emit("answer_replace", text=generated["answer"])

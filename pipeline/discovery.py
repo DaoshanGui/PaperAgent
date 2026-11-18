@@ -3,6 +3,7 @@
 import json
 
 from pipeline.stages import structured_completion
+from pipeline.prompt_context import prompt_json
 
 
 def select_papers(client, question, catalogue, *, result_count=None, search_source='local'):
@@ -18,6 +19,7 @@ def select_papers(client, question, catalogue, *, result_count=None, search_sour
     summaries = [{'paper_id': p['paper_id'], 'title': p['title'],
                   'introduction': '\n'.join(c['text'] for c in p['introduction_chunks'])}
                  for p in catalogue]
+    limit = result_count if result_count is not None else (5 if search_source in {'web', 'both'} else None)
     prompt = (
         'Select papers relevant to the user request from the supplied paper candidates. '
         'The original request and search_source are authoritative. The resolved question only supplies '
@@ -31,8 +33,9 @@ def select_papers(client, question, catalogue, *, result_count=None, search_sour
         'Order matches by relevance, most relevant first. '
         'If none match, return an empty matches array. This is a search result, not an inability to answer '
         'a factual question. Explain the scope of the search in the user language.\n'
-        f'Search source: {search_source}. Online candidates cover only this arXiv query, not all literature.\n'
-        f'Question: {question}\nCatalogue: {json.dumps(summaries, ensure_ascii=False)}'
+        + (f'Return at most {limit} matches; do not generate reasons for unselected papers.\n' if limit is not None else '')
+        + f'Search source: {search_source}. Online candidates cover only this arXiv query, not all literature.\n'
+        f'Question: {question}\nCatalogue: {prompt_json(summaries)}'
     )
 
     def validate(value):
@@ -49,7 +52,6 @@ def select_papers(client, question, catalogue, *, result_count=None, search_sour
         return value
 
     decision, _ = structured_completion(client, 'Reflect', prompt, validate)
-    limit = result_count if result_count is not None else (5 if search_source in {'web', 'both'} else None)
     if limit is not None:
         decision['matches'] = decision['matches'][:limit]
     return {**decision, 'action': 'answer' if decision['matches'] else 'no_match',

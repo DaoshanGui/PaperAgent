@@ -31,7 +31,8 @@ def english_sparse_query(query: str, value: object = None) -> str:
              if re.search(r"[A-Z]{2}|[a-z][A-Z]|[A-Za-z]-[A-Za-z]", term)}
     translated_terms = {term.casefold() for term in TERMS.findall(translated)}
     if not names <= translated_terms:
-        raise ValueError('sparse_query_en must preserve model/method identifiers')
+        raise ValueError('sparse_query_en must preserve model/method identifiers; '
+                         f'missing identifiers: {sorted(names - translated_terms)}')
     original_numbers = set(NUMBERS.findall(query))
     translated_numbers = set(NUMBERS.findall(translated))
     if original_numbers != translated_numbers:

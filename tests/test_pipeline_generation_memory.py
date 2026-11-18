@@ -468,8 +468,7 @@ def test_grounding_checks_current_claim_without_importing_unrelated_history(repa
 def test_audit_ids_preserve_markdown_and_citations_without_model_copying():
     answer = '### Self-RAG\n\n**Self-RAG** uses **reflection tokens** [p1/c1].'
     audit = {'action': 'answer', 'claims': [
-        {'id': 1, 'kind': 'non_factual', 'supported': True},
-        {'id': 2, 'kind': 'paper', 'supported': True},
+        {'id': 1, 'kind': 'paper', 'supported': True},
     ]}
     client = ScriptedClient(answer, json.dumps(audit))
     result = GenerateStage(client).run('Self-RAG?', nlu(), reflect(), EVIDENCE)
@@ -477,13 +476,13 @@ def test_audit_ids_preserve_markdown_and_citations_without_model_copying():
     assert result['grounding_validation']['valid']
     assert result['grounding_validation']['parse_attempts'] == 1
     assert len(client.calls) == 2
-    assert result['grounding_validation']['claims'][1]['text'] == answer.splitlines()[-1]
+    assert result['grounding_validation']['claims'][0]['text'] == answer
     memory = ResearchMemory(mode='on')
     MemoryStage(None).run(memory, user_message='Self-RAG?', nlu=nlu(), evidence=EVIDENCE,
                           generated=result, reflect=reflect())
     assert len(memory.verified_facts) == 1
     assert memory.verified_facts[0]['source_chunk_ids'] == ['c1']
-    assert memory.verified_facts[0]['text'] == answer.splitlines()[-1]
+    assert memory.verified_facts[0]['text'] == answer
 
 
 def test_omitted_unit_is_format_error_and_existing_repair_must_cover_every_unit():
@@ -502,3 +501,51 @@ def test_omitted_unit_is_format_error_and_existing_repair_must_cover_every_unit(
     assert failed['draft_answer'] == answer
     assert '格式不完整' in failed['answer']
     assert failed['citations'] == []
+
+
+@pytest.mark.parametrize('supported', [True, False])
+def test_heading_and_cited_explanation_are_audited_together_without_bypassing_support(supported):
+    answer = '**The method uses evidence**\n\nThe method uses verified evidence [p1/c1].'
+    audit = json.dumps({'action': 'answer', 'claims': [
+        {'id': 1, 'kind': 'paper', 'supported': supported, 'reason': '' if supported else 'Heading is unsupported'}
+    ]})
+    client = ScriptedClient(answer, audit)
+    result = GenerateStage(client).run('method?', nlu(), reflect(), EVIDENCE)
+    prompt = client.calls[-1][1]
+    units = json.loads(prompt.split('Answer units: ', 1)[1].split('\nEvidence:', 1)[0])
+    assert units == [{'id': 1, 'text': answer, 'citations': [['p1', 'c1']]}]
+    assert result['grounding_validation']['valid'] is supported
+    if supported:
+        assert result['answer'] == answer
+    else:
+        assert result['draft_answer'] == answer
+        assert result['citations'] == []
+
+
+def test_trailing_heading_remains_an_audited_unit():
+    from pipeline.stages import _audit_units
+    answer = 'Supported [p1/c1].\n\n## An unsupported extra claim'
+    units = _audit_units(answer)
+    assert len(units) == 2
+    assert units[1]['text'] == '## An unsupported extra claim'
+    assert units[1]['citations'] == []
+
+
+def test_generation_uses_selected_evidence_but_audit_still_receives_all_passages():
+    answer = 'The method uses evidence [p1/c1].'
+    client = ScriptedClient(answer, supported_audit(answer))
+    result = GenerateStage(client).run('method?', nlu(), reflect(evidence_ids=['c1']), EVIDENCE)
+    assert result['grounding_validation']['valid']
+    draft = json.loads(client.calls[0][1].split('Evidence: ', 1)[1])
+    audit = json.loads(client.calls[1][1].split('Evidence: ', 1)[1])
+    assert [p['citation'] for p in draft] == ['[p1/c1]']
+    assert [p['citation'] for p in audit] == ['[p1/c1]', '[p2/c2]']
+
+
+def test_generation_cannot_cite_a_passage_excluded_from_its_input():
+    answer = 'Unseen result [p2/c2].'
+    client = ScriptedClient(answer, answer)
+    result = GenerateStage(client).run('method?', nlu(), reflect(evidence_ids=['c1']), EVIDENCE)
+    assert result['citation_validation']['valid'] is False
+    assert result['citations'] == []
+    assert all(stage == 'Generate' for stage, _ in client.calls)

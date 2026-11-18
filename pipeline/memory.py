@@ -454,7 +454,7 @@ class ResearchMemory:
         return deepcopy({"active": active, "facts": facts, "summary": summaries})
 
     def estimated_tokens(self) -> int:
-        """Heuristic for the JSON actually supplied to NLU/Guardrails, not a tokenizer."""
+        """Estimate the full stored context for budgeting, before stage projections."""
         if self.mode == "off":
             return 0
         serialized = json.dumps(
