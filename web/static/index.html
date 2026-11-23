@@ -34,6 +34,17 @@
       <ol id="paper-list" class="paper-list"></ol>
     </section>
   </main>
-  <aside id="reader" class="reader" hidden aria-label="论文阅读侧栏"><header><div><span class="eyebrow">原始文档</span><h2 id="reader-title"></h2></div><button id="expand-reader" class="secondary">放大阅读</button><button id="close-reader" class="secondary" aria-label="关闭原文">关闭 ×</button></header><div class="reader-tools"><button id="ask-selection" class="secondary" disabled>选中文字后提问</button><span id="reader-hint"></span></div><div id="reader-content"></div><footer id="reader-footer"></footer></aside>
+  <aside id="reader" class="reader" hidden aria-label="论文阅读侧栏"><header><div><span class="eyebrow">原始文档</span><h2 id="reader-title"></h2></div><button id="expand-reader" class="secondary">放大阅读</button><button id="close-reader" class="secondary" aria-label="关闭原文">关闭 ×</button></header><div class="reader-tools"><button id="ask-selection" class="secondary" disabled>选中文字后提问</button><button id="annotate" class="secondary" disabled>划线批注</button><button id="toggle-notes" class="secondary" aria-expanded="false">本篇笔记</button><span id="reader-hint"></span></div><section id="notes-panel" hidden><button id="export-notes" class="secondary">导出 Markdown</button><ol id="note-list"></ol></section><div id="reader-content"></div><footer id="reader-footer"></footer></aside>
+  <dialog id="note-dialog">
+    <form id="note-form">
+      <h2>论文笔记</h2><p id="note-paper"></p>
+      <label id="anchor-label" hidden>选择这条结论的依据<select id="note-source"></select></label>
+      <blockquote id="note-quote"></blockquote>
+      <label id="claim-label">回答中的结论<textarea id="note-claim" rows="3" maxlength="12000"></textarea></label>
+      <label>我的批注<textarea id="note-comment" rows="3" maxlength="12000" placeholder="可留空，直接保存摘录"></textarea></label>
+      <p id="note-error" role="alert"></p>
+      <div><button id="cancel-note" type="button" class="secondary">取消</button> <button id="save-note" class="primary">保存笔记</button></div>
+    </form>
+  </dialog>
 </body>
 </html>

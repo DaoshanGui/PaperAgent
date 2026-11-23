@@ -22,6 +22,7 @@ from pipeline.orchestrator import ResearchPipeline
 from research_cli import corpus_payload
 from retrieval.config import RetrievalConfig
 from retrieval.literature import ArxivSearch
+from web.notes import notes_router
 from web.library import UPLOAD_SUFFIXES, Library
 from web.presentation import answer_html, public_url, readable_trace, session_metrics
 from web.store import Store, dumps
@@ -190,6 +191,7 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
 
     app = FastAPI(title="PaperAgent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.workspace = workspace
+    app.include_router(notes_router(workspace.library, workspace.store))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
     @app.middleware("http")

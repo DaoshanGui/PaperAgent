@@ -37,6 +37,11 @@ class Store:
                     id TEXT PRIMARY KEY, metadata TEXT NOT NULL,
                     original TEXT, text TEXT NOT NULL, indexed INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS paper_notes (
+                    id TEXT PRIMARY KEY, paper_id TEXT NOT NULL REFERENCES papers(id),
+                    anchors TEXT NOT NULL, claim TEXT NOT NULL, comment TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS notes_by_paper ON paper_notes(paper_id);
             """)
 
     @contextmanager

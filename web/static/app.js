@@ -1,3 +1,4 @@
+import {notebook, selectionAnchors, endOf} from './notes.js';
 const $ = (id) => document.getElementById(id);
 let sessionId = localStorage.getItem('paperagent-session');
 let papers = [];
@@ -9,6 +10,10 @@ let submitting = false;
 let readerPaper = null;
 let selectedPassage = '';
 let readerRequest = 0;
+let readerPages = [], selectedAnchors = [];
+let textOffsets = new WeakMap();
+const notes = notebook({el, api, action, refresh: (paper, anchors = []) =>
+  openPaper(paper, [], anchors.map(a => ({page: a.page, start: a.start, end: endOf(a)})))});
 let changingSession = true;
 let conversationRequest = 0;
 const liveStreams = new Map();
@@ -205,13 +210,21 @@ function renderTurn(turn) {
     const result = turn.result;
     const answer = el('div', 'answer');
     answer.innerHTML = result.answer_html;
-    answer.onclick = action(async (event) => {
-      const citation = event.target.closest('[data-reference]');
-      if (citation) {
-        const ref = result.references.find((r) => String(r.number) === citation.dataset.reference);
-        if (ref) await openReference(ref, citation.closest('p,li')?.textContent || '');
+    for (const citation of answer.querySelectorAll('[data-reference]')) {
+      const ref = result.references.find(r => String(r.number) === citation.dataset.reference);
+      if (!ref) continue;
+      const block = citation.closest('p,li,td,blockquote') || citation.parentElement;
+      const copy = block.cloneNode(true);
+      copy.querySelectorAll('.save-citation').forEach(button => button.remove());
+      const paragraph = copy.textContent.trim();
+      citation.onclick = action(() => openReference(ref, paragraph));
+      if (ref.has_original && ref.locations?.length) {
+        const save = el('button', 'save-citation', '存笔记');
+        save.title = '将这条结论与参考文献 ' + ref.number + ' 的原文一起保存';
+        save.onclick = action(() => openReference(ref, paragraph, true));
+        citation.after(save);
       }
-    });
+    }
     article.append(answer);
     if (result.references.length) {
       const references = el('div', 'references');
@@ -352,9 +365,9 @@ function renderPapers() {
   }));
   if (!filtered.length) $('paper-list').append(el('li', 'empty', search ? '没有匹配的论文。' : '论文库还是空的。导入第一份文档，或按 README 下载示例论文后使用新的数据目录启动。'));
 }
-async function openReference(ref, paragraph = '') {
+async function openReference(ref, paragraph = '', save = false) {
   const paper = papers.find(p => p.id === ref.paper_id);
-  await openPaper(paper || {id: ref.paper_id, title: ref.title, source: ref.source, has_original: ref.has_original}, ref.pages || [], ref.locations || [], paragraph);
+  await openPaper(paper || {id: ref.paper_id, title: ref.title, source: ref.source, has_original: ref.has_original}, ref.pages || [], ref.locations || [], paragraph, save);
 }
 function externalLink(href, text) {
   const link = el('a', '', text);
@@ -363,9 +376,14 @@ function externalLink(href, text) {
   link.rel = 'noopener noreferrer';
   return link;
 }
-async function openPaper(paper, pages = [], locations = [], paragraph = '') {
+async function openPaper(paper, pages = [], locations = [], paragraph = '', save = false) {
   const request = ++readerRequest;
   readerPaper = paper;
+  readerPages = [];
+  textOffsets = new WeakMap();
+  selectedAnchors = [];
+  notes.reset(paper);
+  $('annotate').disabled = true;
   selectedPassage = '';
   $('ask-selection').disabled = true;
   $('reader-title').textContent = paper.title;
@@ -381,16 +399,21 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '') {
   }
   const url = `/api/papers/${encodeURIComponent(paper.id)}`;
   $('reader-footer').append(externalLink(url + '/original', '原始文件 ↗'));
-  const documentData = await api(url + '/reader');
+  const [documentData, items] = await Promise.all([api(url + '/reader'), api(url + '/notes')]);
   if (request !== readerRequest) return;
+  readerPages = documentData.pages;
+  notes.display(items);
+  const saved = items.flatMap(note => note.anchors.map(a => ({page: a.page, start: a.start, end: endOf(a)})));
   // Prefer the exact quotation next to the clicked citation over other passages.
   const quotes = [...paragraph.matchAll(/[“「\"]([^”」\"]{20,})[”」\"]/g)].map(m => m[1]);
   const normalized = (text) => {
     let value = ''; const offsets = [];
-    for (let i = 0; i < text.length; i++) {
-      for (const char of text[i].normalize('NFKC').toLowerCase()) {
-        if (/[\p{L}\p{N}]/u.test(char)) { value += char; offsets.push(i); }
+    let i = 0;
+    for (const letter of text) {
+      for (const char of letter.normalize('NFKC').toLowerCase()) {
+        if (/[\p{L}\p{N}]/u.test(char)) { value += char; for (let j = 0; j < char.length; j++) offsets.push(i); }
       }
+      i++;
     }
     return {value, offsets};
   };
@@ -403,13 +426,18 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '') {
       if (value && start >= 0) quotedLocations.push({page: page.page, start: source.offsets[start], end: source.offsets[start + value.length - 1] + 1});
     }
   }
-  if (quotedLocations.length) locations = quotedLocations;
+  // Saving an answer must use the passages attached to that citation. A quoted
+  // phrase elsewhere in the paragraph can refer to a different paper.
+  if (!save && quotedLocations.length) locations = quotedLocations;
   $('reader-hint').textContent = locations.length ? '已高亮引用依据，点击页码定位。' : '全文阅读；选中文字可提问。';
   for (const page of documentData.pages) {
     const section = el('section', 'source-page');
+    section.dataset.page = page.page;
     section.id = `source-page-${page.page}`;
     section.append(el('h3', '', paper.format === 'pdf' ? `第 ${page.page} 页` : '原文'));
     const ranges = locations.filter(l => l.page === page.page).sort((a,b) => a.start - b.start);
+    const noted = saved.filter(a => a.page === page.page);
+    const within = (ranges, offset) => ranges.some(r => r.start <= offset && offset < r.end);
     if (paper.format === 'pdf') {
       const sheet = el('div', 'pdf-sheet');
       sheet.style.aspectRatio = `${page.width} / ${page.height}`;
@@ -419,10 +447,15 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '') {
       const layer = el('div', 'pdf-text-layer');
       layer.setAttribute('aria-label', `第 ${page.page} 页文字`);
       for (const char of page.characters) {
-        if (!char.box) { layer.append(document.createTextNode(char.text)); continue; }
+        if (!char.box) {
+          const node = document.createTextNode(char.text);
+          textOffsets.set(node, char.offset); layer.append(node); continue;
+        }
         const [x0,y0,x1,y1] = char.box;
         const highlighted = ranges.some(r => char.offset >= r.start && char.offset < r.end);
         const span = el(highlighted ? 'mark' : 'span', 'pdf-char', char.text);
+        if (within(noted, char.offset)) span.classList.add('annotated');
+        textOffsets.set(span.firstChild, char.offset);
         Object.assign(span.style, {left: `${x0 / page.width * 100}%`, top: `${y0 / page.height * 100}%`,
           width: `${(x1-x0) / page.width * 100}%`, height: `${(y1-y0) / page.height * 100}%`,
           fontSize: `${(y1-y0) / page.width * 100}cqw`});
@@ -432,14 +465,17 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '') {
       section.append(sheet);
     } else {
       const text = el('pre', 'source-text');
-      let offset = 0;
-      for (const range of ranges) {
-        if (range.start < offset) continue;
-        text.append(document.createTextNode(page.text.slice(offset, range.start)));
-        text.append(el('mark', '', page.text.slice(range.start, range.end)));
-        offset = range.end;
+      const chars = Array.from(page.text);
+      const stops = [...new Set([0, chars.length, ...[...ranges, ...noted].flatMap(r => [r.start, r.end])])].sort((a,b) => a-b);
+      for (let i = 1; i < stops.length; i++) {
+        const start = stops[i-1];
+        const node = document.createTextNode(chars.slice(start, stops[i]).join(''));
+        textOffsets.set(node, start);
+        if (within(ranges, start) || within(noted, start)) {
+          const part = el(within(ranges, start) ? 'mark' : 'span', within(noted, start) ? 'annotated' : '');
+          part.append(node); text.append(part);
+        } else text.append(node);
       }
-      text.append(document.createTextNode(page.text.slice(offset)));
       section.append(text);
     }
     $('reader-content').append(section);
@@ -452,6 +488,12 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '') {
   }
   const target = $('reader-content').querySelector('mark') || $(`source-page-${targets[0]}`);
   if (target) target.scrollIntoView({block: 'center'});
+  if (save) {
+    const pagesByNumber = new Map(readerPages.map(p => [p.page, Array.from(p.text)]));
+    const anchors = locations.map(r => ({page: r.page, start: r.start,
+      quote: pagesByNumber.get(r.page)?.slice(r.start, r.end).join('') || ''})).filter(a => a.quote.trim());
+    if (anchors.length) notes.edit(anchors, paragraph, null, true);
+  }
 }
 async function loadLibraryJobs() {
   const jobs = await api('/api/library/jobs');
@@ -517,8 +559,12 @@ document.addEventListener('selectionchange', () => {
   const selection = window.getSelection();
   if (!selection.rangeCount || !$('reader-content').contains(selection.anchorNode) || !$('reader-content').contains(selection.focusNode)) return;
   selectedPassage = selection.toString().trim();
+  selectedAnchors = selectedPassage ? selectionAnchors(selection.getRangeAt(0), readerPages, textOffsets) : [];
+  $('annotate').disabled = !selectedAnchors.length;
   $('ask-selection').disabled = !selectedPassage;
 });
+$('annotate').onmousedown = event => event.preventDefault();
+$('annotate').onclick = () => notes.edit(selectedAnchors);
 $('ask-selection').onclick = () => {
   if (!selectedPassage || !readerPaper) return;
   if (selectedPassage.length > 9000) { notify('选中的内容过长，请缩小到需要讨论的段落。'); return; }

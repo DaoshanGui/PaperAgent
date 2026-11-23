@@ -336,7 +336,7 @@ def test_pdf_reader_keeps_original_layout_and_selectable_coordinates(client, rot
     doc = pymupdf.open()
     page = doc.new_page(width=600, height=800)
     page.insert_text((40, 80), 'Left column evidence.')
-    page.insert_text((330, 80), 'Right column evidence.')
+    page.insert_text((330, 80), 'Left column evidence.')
     page.draw_rect(pymupdf.Rect(40, 150, 250, 230), color=(0, 0, 1))
     page.set_rotation(rotation)
     raw = doc.tobytes()
@@ -345,7 +345,7 @@ def test_pdf_reader_keeps_original_layout_and_selectable_coordinates(client, rot
     assert page_data['width'] == (800 if rotation else 600)
     assert page_data['height'] == (600 if rotation else 800)
     chars = [c for c in page_data['characters'] if c['box']]
-    assert chars
+    assert len({char['offset'] for char in chars}) == len(chars) == 2 * len('Left column evidence.')
     for char in chars:
         assert page_data['text'][char['offset']:char['offset']+len(char['text'])] == char['text']
         assert 0 <= char['box'][0] < page_data['width']
@@ -358,3 +358,28 @@ def test_pdf_reader_keeps_original_layout_and_selectable_coordinates(client, rot
     assert client.get(f'/api/papers/{pid}/pages/2.png').status_code == 404
     assert client.get(f'/api/papers/{pid}/original').content == raw
     doc.close()
+
+
+def test_paper_notes_keep_original_range_through_restart_and_index_change(setup):
+    content = "😀引言\n相同证据。\n中间段落\n相同证据。"
+    quote = "相同证据。"
+    anchor = {"page": 1, "start": content.rindex(quote), "quote": quote}
+    with TestClient(create_app(*setup), headers=HEADERS) as client:
+        pid = upload(client, "source.txt", content.encode())["result"]["paper_id"]
+        path = f"/api/papers/{pid}/notes"
+        note = {"anchors": [anchor], "claim": "回答中的结论", "comment": "复习"}
+        response = client.post(path, json=note)
+        assert response.status_code == 201, response.text
+        nid = response.json()["id"]
+        stale = {**anchor, "start": anchor["start"] - 1}
+        assert client.post(path, json={**note, "anchors": [stale]}).status_code == 422
+        workspace = client.app.state.workspace
+        with workspace.store.connect() as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('active_index',?)", ("new-index",))
+    with TestClient(create_app(*setup), headers=HEADERS) as client:
+        assert client.get(path).json() == [{**note, "id": nid}]
+        assert client.patch(f"{path}/{nid}", json={"claim": note["claim"], "comment": "已复核"}).status_code == 200
+        assert client.get(path).json()[0]["comment"] == "已复核"
+        assert client.delete(f"/api/papers/other/notes/{nid}").status_code == 404
+        assert client.delete(f"{path}/{nid}").status_code == 200
+        assert client.get(path).json() == []

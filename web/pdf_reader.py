@@ -1,20 +1,26 @@
 """Original PDF page pixels with a selectable text layer in the same coordinates."""
 
-from corpus.pdf_text import _order_page_text
+from corpus.pdf_text import ordered_text_blocks
 
 
 def page_layout(page):
     import pymupdf
 
-    text = _order_page_text(page)
+    blocks = ordered_text_blocks(page)
+    text = "\n".join(block[4] for block in blocks)
+    offsets = {}
+    cursor = 0
+    for block in blocks:
+        offsets[block[5]] = cursor
+        cursor += len(block[4]) + 1
     characters = []
     for block in page.get_text('rawdict')['blocks']:
         if block['type'] != 0:
             continue
         block_text = ''.join(''.join(c['c'] for s in line['spans'] for c in s['chars']) + '\n'
                              for line in block['lines'])
-        start = text.find(block_text)
-        if start < 0:
+        start = offsets.get(block['number'])
+        if start is None or not text.startswith(block_text, start):
             continue
         offset = start
         for line in block['lines']:

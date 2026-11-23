@@ -14,7 +14,7 @@ def _classify_block(block: tuple, mid_x: float, tolerance: float = 5.0) -> str:
     return "full"
 
 
-def _order_page_text(page) -> str:
+def ordered_text_blocks(page):
     """Read each column top-to-bottom, separated by full-width headings."""
     mid_x = page.rect.width / 2
     text_blocks = sorted(
@@ -36,11 +36,15 @@ def _order_page_text(page) -> str:
         bands.append(current)
 
     # Reading left then right avoids interleaving sentences from parallel columns.
-    lines = []
+    blocks = []
     for band in bands:
         for wanted in ("full", "left", "right"):
-            lines.extend(block[4] for column, block in band if column == wanted)
-    return "\n".join(lines)
+            blocks.extend(block for column, block in band if column == wanted)
+    return blocks
+
+
+def _order_page_text(page) -> str:
+    return "\n".join(block[4] for block in ordered_text_blocks(page))
 
 
 def extract_text_from_pdf(pdf_path: Path) -> str:

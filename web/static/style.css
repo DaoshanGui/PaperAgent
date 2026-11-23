@@ -163,3 +163,18 @@ body.sidebar-collapsed .sidebar { display: none; }
 .pdf-char:is(mark) { background: #ffd65c66; color: transparent; }
 .source-page:has(.pdf-sheet) { padding: 8px; }
 @media (max-width: 520px) { body.sidebar-collapsed main { height: 100dvh; } }
+
+.reader-tools { flex-wrap: wrap; }
+.save-citation { color: var(--accent); font-size: .75em; padding: 0 .35em; }
+.annotated { background: #bce3cf; }
+.pdf-char.annotated { background: #68b99055; }
+#notes-panel { padding: 12px 20px; overflow: auto; max-height: 40vh; border-bottom: 1px solid var(--line); }
+#notes-panel blockquote, #note-quote { margin: .6em 0; padding: .5em .8em; border-left: 3px solid #70a58c; white-space: pre-wrap; overflow-wrap: anywhere; }
+#note-list li { margin-bottom: .8em; }
+#note-list .secondary { margin-right: .4em; }
+#note-dialog { width: min(520px, 90vw); max-height: 86vh; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); }
+#note-dialog::backdrop { background: #17352855; }
+#note-form label:not([hidden]) { display: grid; gap: 4px; margin: .7em 0; }
+#note-form textarea, #note-form select { width: 100%; font: inherit; }
+#note-quote { max-height: 26vh; overflow: auto; }
+#note-error { color: #993b23; }
