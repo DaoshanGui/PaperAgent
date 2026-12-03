@@ -1,7 +1,7 @@
 """Core agent loop: neutral message format, multi-provider streaming."""
 from __future__ import annotations
 
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -75,6 +75,10 @@ def run(
     config: dict[str, Any],
     system_prompt: str,
     tool_names: Sequence[str] | None = None,
+    *,
+    tool_executor: Callable[[str, dict], str] | None = None,
+    stream_fn: Callable | None = None,
+    max_tool_calls: int | None = None,
 ) -> Generator[object, None, None]:
     """Run one inherited agent turn with an optional execution-level tool scope.
 
@@ -88,23 +92,30 @@ def run(
     ):
         raise ValueError("tool_names must contain non-empty strings")
 
+    if max_tool_calls is not None and (not isinstance(max_tool_calls, int) or max_tool_calls < 0):
+        raise ValueError("max_tool_calls must be a nonnegative integer")
     state.messages.append({"role": "user", "content": user_message})
     trace = TurnTrace(turn_index=len(state.turn_traces), user_message=user_message)
 
+    remaining = max_tool_calls
     while True:
         state.turn_count += 1
         assistant_turn: AssistantTurn | None = None
-        maybe_compact(state, config)
+        if max_tool_calls is None:
+            maybe_compact(state, config)
 
+        schemas = get_tool_schemas(names=list(allowed_tool_names) if allowed_tool_names is not None else None)
+        prompt = system_prompt
+        if remaining == 0:
+            schemas = []
+            prompt += "\nTool budget exhausted. Return the final decision now."
         try:
             with Timer() as timer:
-                for event in stream(
+                for event in (stream_fn or stream)(
                     model=config["model"],
-                    system=system_prompt,
+                    system=prompt,
                     messages=state.messages,
-                    tool_schemas=get_tool_schemas(
-                        names=list(allowed_tool_names) if allowed_tool_names is not None else None
-                    ),
+                    tool_schemas=schemas,
                     config=config,
                 ):
                     if isinstance(event, (TextChunk, ThinkingChunk)):
@@ -153,6 +164,9 @@ def run(
         if not assistant_turn.tool_calls:
             break
 
+        if remaining == 0:
+            raise ValueError("model requested tools during the final tool-free turn")
+
         for tool_call in assistant_turn.tool_calls:
             name = str(tool_call.get("name", ""))
             inputs = tool_call.get("input", {})
@@ -161,15 +175,18 @@ def run(
                 inputs = {"__invalid_input__": inputs}
             yield ToolStart(name, inputs)
 
-            if allowed_tool_names is not None and name not in allowed_tool_names:
-                result = f"Error: tool '{name}' is not available in this context"
+            exhausted = remaining == 0
+            if remaining is not None and remaining > 0:
+                remaining -= 1
+            if exhausted or (allowed_tool_names is not None and name not in allowed_tool_names):
+                result = "Error: tool budget exhausted" if exhausted else f"Error: tool '{name}' is not available in this context"
                 trace.record(
                     f"tool:{name}",
                     input=inputs,
                     output=result,
                     duration_ms=0.0,
                     permitted=False,
-                    blocked_by_whitelist=True,
+                    blocked_by_whitelist=not exhausted,
                     status="blocked",
                     error=result,
                 )
@@ -193,7 +210,8 @@ def run(
 
             with Timer() as timer:
                 if permitted:
-                    result = execute_tool(name, inputs, permission_mode="accept-all")
+                    result = (tool_executor(name, inputs) if tool_executor is not None
+                              else execute_tool(name, inputs, permission_mode="accept-all"))
                 else:
                     result = "Denied: user rejected this operation"
             stage_status = "blocked" if not permitted else (
@@ -229,6 +247,10 @@ def run_research(
     state: AgentState,
     config: dict[str, Any],
     system_prompt: str,
+    *,
+    tool_executor: Callable[[str, dict], str] | None = None,
+    stream_fn: Callable | None = None,
+    max_tool_calls: int | None = None,
 ) -> Generator[object, None, None]:
     """Run the inherited loop with the fixed research-domain tool allowlist."""
     return run(
@@ -237,6 +259,7 @@ def run_research(
         config,
         system_prompt,
         tool_names=RESEARCH_TOOL_NAMES,
+        tool_executor=tool_executor, stream_fn=stream_fn, max_tool_calls=max_tool_calls,
     )
 
 

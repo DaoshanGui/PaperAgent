@@ -6,6 +6,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from pipeline.profile import LABELS, MAX_LENGTH, ProfileInputError
+
+
+class ProfileChanged(ValueError):
+    """An editor saved against an older version of this field."""
+
 
 def dumps(value):
     return json.dumps(value, ensure_ascii=False)
@@ -42,6 +48,18 @@ class Store:
                     anchors TEXT NOT NULL, claim TEXT NOT NULL, comment TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS notes_by_paper ON paper_notes(paper_id);
+                CREATE TABLE IF NOT EXISTS profile_fields (
+                    field TEXT PRIMARY KEY, value TEXT NOT NULL, quote TEXT NOT NULL,
+                    revision TEXT NOT NULL UNIQUE,
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE TABLE IF NOT EXISTS reading_links (
+                    revision TEXT NOT NULL REFERENCES profile_fields(revision) ON DELETE CASCADE,
+                    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+                    page INTEGER NOT NULL, start INTEGER NOT NULL, digest TEXT NOT NULL,
+                    model TEXT NOT NULL, result TEXT NOT NULL,
+                    PRIMARY KEY(revision,paper_id,page,start,digest,model)
+                );
             """)
 
     @contextmanager
@@ -69,6 +87,48 @@ class Store:
         with self.connect() as db:
             return [dict(r) for r in db.execute(
                 "SELECT id,title,created_at FROM sessions ORDER BY created_at DESC,rowid DESC")]
+
+    @staticmethod
+    def _profile(db):
+        fields = {row["field"]: dict(row) for row in db.execute("SELECT * FROM profile_fields")}
+        setting = db.execute("SELECT value FROM settings WHERE key='reading_hints'").fetchone()
+        return {"fields": fields, "reading_hints": setting is None or setting[0] == "on"}
+
+    def profile(self):
+        with self.connect() as db:
+            return self._profile(db)
+
+    def update_profile(self, changes, *, expected=None):
+        """Apply one user message atomically, or one edit against its displayed revision."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for change in changes:
+                if change.field not in LABELS:
+                    raise ValueError("未知的档案字段。")
+                row = db.execute("SELECT value,revision FROM profile_fields WHERE field=?",
+                                 (change.field,)).fetchone()
+                if expected is not None and (row["revision"] if row else None) != expected[change.field]:
+                    raise ProfileChanged("这项记忆刚被修改。请核对最新内容，再保存你的改动。")
+                value = change.value.strip()
+                if change.append and row:
+                    if value in row["value"].splitlines():
+                        continue
+                    value = row["value"] + "\n" + value
+                if row and row["value"] == value:
+                    continue
+                if len(value) > MAX_LENGTH:
+                    raise ProfileInputError(f"每项长期记忆最多 {MAX_LENGTH} 个字符，请在「个人档案」中精简后保存。")
+                db.execute("DELETE FROM profile_fields WHERE field=?", (change.field,))
+                if value:
+                    db.execute("INSERT INTO profile_fields(field,value,quote,revision) VALUES (?,?,?,?)",
+                               (change.field, value, change.quote, uuid4().hex))
+            return self._profile(db)
+
+    def set_reading_hints(self, enabled):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('reading_hints',?)",
+                       ("on" if enabled else "off",))
+            return self._profile(db)
 
     def create_session(self):
         session = {"id": uuid4().hex, "title": "新会话"}

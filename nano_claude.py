@@ -8,7 +8,8 @@ Usage:
 Options:
   -p, --print          Non-interactive: run prompt and exit (also --print-output)
   -m, --model MODEL    Override model
-  --online            Enable arXiv literature search
+  --online             Enable arXiv literature search
+  --data-dir DIR       Choose the local workspace for your personal profile (default .paperagent)
   --accept-all         Never ask permission (dangerous)
   --verbose            Show thinking + token counts
   --coding             Use the inherited coding-agent loop instead of research mode
@@ -25,7 +26,7 @@ Slash commands in REPL:
   /context    Show context window usage
   /trace [id] [--full] Show stage summary or complete trace
   /corpus     Show corpus and index status
-  /memory [mode] Show memory or set off/on/compressed
+  /memory [mode] Show this session's research memory or set off/on/compressed
   /cost       Show API cost this session
   /verbose    Toggle verbose mode
   /thinking   Toggle extended thinking
@@ -483,6 +484,7 @@ def repl(
     *,
     research_client_override=None,
     research_searcher=None,
+    profile_store=None,
 ):
     if config.get("research_mode", True) and not config.get("verbose"):
         # The model libraries read these settings when first imported.
@@ -507,13 +509,17 @@ def repl(
     research_mode = config.get("research_mode", True)
     research_pipeline: Any = None
     research_config = deepcopy(config)
-    if research_mode:
-        from pipeline.client import NativeProviderClient
+    def make_research_pipeline():
         from pipeline.orchestrator import ResearchPipeline
+        if research_client_override is not None:
+            pipeline = ResearchPipeline(config, client=research_client_override, searcher=research_searcher)
+        else:
+            pipeline = ResearchPipeline.with_native_provider(config, searcher=research_searcher)
+        pipeline.profile_store = profile_store
+        return pipeline
 
-        research_client = research_client_override or NativeProviderClient(config)
-        research_pipeline = ResearchPipeline(
-            config, client=research_client, searcher=research_searcher)
+    if research_mode:
+        research_pipeline = make_research_pipeline()
 
     # Banner
     if not initial_prompt:
@@ -537,11 +543,7 @@ def repl(
 
         if research_pipeline is not None:
             if config != research_config:
-                research_pipeline = ResearchPipeline(
-                    config,
-                    client=research_client_override or NativeProviderClient(config),
-                    searcher=research_searcher,
-                )
+                research_pipeline = make_research_pipeline()
                 research_config = deepcopy(config)
             result = research_pipeline.run(user_input, state)
             print(clr("\n╭─ Research Agent ● ─────────────────────────", "dim"))
@@ -643,6 +645,7 @@ def main():
                         help="Non-interactive mode: run prompt and exit")
     parser.add_argument("-m", "--model", help="Override model")
     parser.add_argument("--online", action="store_true", help="Enable arXiv literature search")
+    parser.add_argument("--data-dir", type=Path, default=Path(".paperagent"), help="Local PaperAgent workspace")
     parser.add_argument("--accept-all", action="store_true",
                         help="Never ask permission (accept all operations)")
     parser.add_argument("--verbose", action="store_true",
@@ -695,7 +698,11 @@ def main():
         err("--print requires a prompt argument")
         sys.exit(1)
 
-    repl(config, initial_prompt=initial)
+    if config["research_mode"]:
+        from web.store import Store
+        repl(config, initial_prompt=initial, profile_store=Store(args.data_dir))
+    else:
+        repl(config, initial_prompt=initial)
 
 
 if __name__ == "__main__":

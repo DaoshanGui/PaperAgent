@@ -36,6 +36,7 @@ def nlu_memory(memory: Mapping[str, Any], history: Sequence[Mapping[str, Any]]) 
     messages = [(i, str(m.get("content", ""))) for i, m in enumerate(history)
                 if m.get("role") == "assistant"]
     result = dict(memory)
+    result.pop("user_declared_focus", None)
     for field in ("facts", "summary"):
         if field not in memory:
             continue

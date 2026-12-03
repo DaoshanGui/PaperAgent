@@ -142,7 +142,7 @@ class Library:
                        (pid, dumps(meta), str(destination), text))
         return {"paper_id": pid, "message": "原文已保存。点击“更新检索索引”后可用于问答。"}
 
-    def reader_pages(self, paper_id, *, layout=False):
+    def reader_pages(self, paper_id, *, layout=False, page_number=None):
         row = self.paper(paper_id)
         if not row["original"]:
             raise KeyError(paper_id)
@@ -150,10 +150,15 @@ class Library:
         if path.suffix == ".pdf":
             import pymupdf
             with pymupdf.open(path) as document:
+                if page_number is not None and not 1 <= page_number <= len(document):
+                    raise KeyError(page_number)
+                pages = document if page_number is None else [document[page_number - 1]]
                 if layout:
                     from web.pdf_reader import page_layout
-                    return [page_layout(page) for page in document]
-                return [{"page": page.number + 1, "text": _order_page_text(page)} for page in document]
+                    return [page_layout(page) for page in pages]
+                return [{"page": page.number + 1, "text": _order_page_text(page)} for page in pages]
+        if page_number not in (None, 1):
+            raise KeyError(page_number)
         return [{"page": 1, "text": path.read_text(encoding="utf-8")}]
 
     def page_image(self, paper_id, number):

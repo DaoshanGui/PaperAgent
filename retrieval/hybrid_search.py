@@ -124,19 +124,25 @@ class HybridSearcher:
             return self.rerank_candidates(sparse_query or query, candidates, top_k)
         return candidates[:top_k]
 
-    def retrieve(self, chunk_id: str, context: int = 1) -> dict | None:
+    def passages(self, chunk_id: str, context: int = 0) -> list[dict]:
+        """Keep the original chunk identity and text for every neighboring passage."""
         if not isinstance(context, int) or isinstance(context, bool) or context < 0 or context > 10:
             raise ValueError("context must be an integer between 0 and 10")
         target = self.chunks.get((chunk_id or "").strip())
         if target is None:
-            return None
-        neighbors = sorted(
+            return []
+        return sorted(
             (chunk for chunk in self.chunks.values()
              if chunk["paper_id"] == target["paper_id"]
              and abs(int(chunk["chunk_index"]) - int(target["chunk_index"])) <= context),
             key=lambda chunk: (int(chunk["chunk_index"]), chunk["chunk_id"]),
         )
-        return {**target, "text": "\n\n".join(chunk["text"] for chunk in neighbors),
+
+    def retrieve(self, chunk_id: str, context: int = 1) -> dict | None:
+        neighbors = self.passages(chunk_id, context)
+        if not neighbors:
+            return None
+        return {**self.chunks[chunk_id.strip()], "text": "\n\n".join(chunk["text"] for chunk in neighbors),
                 "context_chunk_ids": [chunk["chunk_id"] for chunk in neighbors]}
 
 

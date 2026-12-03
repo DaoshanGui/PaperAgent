@@ -11,7 +11,7 @@
 1. 数据由真实全文支持的模型辅助问题构建，人工语义复核尚未完成；各子集有关联，不能当作独立泛化测试集。
 2. `python -m eval.validate_datasets` 检查数据结构及证据 ID，需要先建立论文索引。
 3. `python -m eval.build_research_data` 从 `eval/question_bank/` 中的固定题库重建数据。删除题库后再运行会重新调用模型，产生费用及不同的问题。
-4. 生成或校验人工复核表的方法见 [复核说明](../review/README.md)。运行命令见 [项目指南](../../README.md#9-运行测试与评测)。
+4. 生成或校验人工复核表的方法见 [复核说明](../review/README.md)。运行命令见 [评测指南](../../docs/evaluation.md)。
 
 
 ## 长对话补充集

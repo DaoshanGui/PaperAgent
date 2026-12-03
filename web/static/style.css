@@ -178,3 +178,38 @@ body.sidebar-collapsed .sidebar { display: none; }
 #note-form textarea, #note-form select { width: 100%; font: inherit; }
 #note-quote { max-height: 26vh; overflow: auto; }
 #note-error { color: #993b23; }
+
+.profile-view { overflow: auto; padding: 28px max(20px, calc((100% - 780px)/2)) 40px; }
+.profile-view h2 { font-size: 22px; margin: 0 0 6px; }
+.profile-view > p, .profile-source { color: var(--muted); }
+#profile-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); gap: 12px; margin: 18px 0 22px; }
+.profile-field { padding: 16px; background: white; border: 1px solid var(--line); border-radius: 9px; min-width: 0; }
+.profile-field:first-child, .profile-field:last-child { grid-column: 1 / -1; }
+.profile-field label { display: block; font-weight: 600; margin-bottom: 6px; }
+.profile-field textarea { display: block; padding: 8px; border: 1px solid var(--line); border-radius: 5px; font: inherit; }
+.profile-actions { display: flex; align-items: baseline; gap: 6px; margin-top: 8px; }
+.profile-source { flex: 1; overflow-wrap: anywhere; }
+.profile-actions button { padding: 4px 9px; flex-shrink: 0; font-size: 13px; }
+.delete-profile { color: #8a4434; }
+.profile-shortcut { color: var(--accent); text-decoration: underline; font-size: 13px; }
+.hint-setting { font-weight: 550; }
+.hint-setting input { accent-color: var(--accent); }
+.profile-field .hint-setting { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+#reading-controls { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+.profile-help, #profile-status { font-size: 13px; margin: 6px 0; }
+#research-link { border-bottom: 1px solid var(--line); padding: 8px 16px; background: var(--wash); max-height: 32vh; overflow: auto; flex-shrink: 0; }
+#research-link summary { color: var(--accent); font-weight: 550; cursor: pointer; }
+#research-link-body { font-size: 13px; overflow-wrap: anywhere; }
+#research-link-body small { color: var(--muted); }
+#research-link-body p { margin: 4px 0; }
+#research-link-body blockquote { border-left: 2px solid var(--accent); margin: 6px 0; padding-left: 10px; white-space: pre-wrap; }
+@media (max-width: 520px) {
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  .sidebar { flex: 0 0 auto; flex-wrap: wrap; gap: 6px; }
+  .sidebar nav { flex-wrap: wrap; }
+  .session-list { display: flex; flex: 1 0 100%; gap: 4px; max-width: 100%; }
+  .session-list:empty { display: none; }
+  .session-list li { flex-shrink: 0; max-width: 140px; }
+  main { height: auto; min-height: 0; }
+  .profile-view { padding: 18px; }
+}

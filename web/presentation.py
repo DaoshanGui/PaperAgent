@@ -83,8 +83,9 @@ def streaming_answer_html(text):
 
 
 LABELS = {
+    "Profile": "个人档案",
     "Guardrails": "理解问题范围", "NLU": "整理问题", "Retrieve": "查找论文",
-    "Rerank": "筛选相关依据", "Reflect": "检查证据是否足够",
+    "EvidenceTool": "查找论文依据", "Rerank": "筛选相关依据", "Reflect": "检查证据是否足够",
     "Generate": "组织并检查回答", "Memory": "更新会话记忆", "Import": "保存原文并更新索引",
 }
 ACTIONS = {"answer": "可以回答", "partial_answer": "回答有依据的部分",
@@ -100,6 +101,8 @@ def readable_trace(trace):
         fields = []
         if stage["status"] == "skipped":
             summary = "本轮无需执行这一步。"
+        elif name == "Profile":
+            summary = data["notice"]
         elif name == "NLU":
             summary = "使用基础知识解释。" if data.get("knowledge_mode") == "general" else "结合论文回答。"
             intent = {"new_search": "独立问题", "follow_up": "承接上文的追问",
@@ -114,6 +117,17 @@ def readable_trace(trace):
                 fields.extend([("用户指定来源", {"unspecified": "未指定，跟随当前模式", "local": "本地论文库", "web": "互联网", "both": "本地论文库及互联网"}[request["search_source"]]),
                                ("请求篇数", request.get("result_count")),
                                ("自动导入", "用户已要求" if request.get("import_requested") else None)])
+        elif name == "EvidenceTool":
+            args = stage["input"]
+            reading = stage["meta"]["tool"] == "retrieve_chunk"
+            summary = f"{'阅读原文' if reading else '检索论文'}，取得 {len(output)} 段原文。"
+            if reading and args.get("applied_context", 0) > 0:
+                summary = f"展开相邻段落，取得 {len(output)} 段原文。"
+            if stage["status"] == "blocked":
+                summary = "该工具调用未执行。"
+            fields = [("读取段落", args.get("chunk_id")), ("检索词", args.get("query")),
+                      ("原文章节", "；".join(dict.fromkeys(r["section"] for r in output))),
+                      ("工具错误", stage["error"])]
         elif name in {"Retrieve", "Rerank"}:
             items = output if isinstance(output, list) else []
             papers = list(dict.fromkeys(i.get("title", "") for i in items))

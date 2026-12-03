@@ -19,10 +19,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from agent import AgentState
 from config import has_api_key
 from pipeline.orchestrator import ResearchPipeline
+from pipeline.profile import parse_profile_turn
 from research_cli import corpus_payload
 from retrieval.config import RetrievalConfig
 from retrieval.literature import ArxivSearch
 from web.notes import notes_router
+from web.profile import profile_router
 from web.library import UPLOAD_SUFFIXES, Library
 from web.presentation import answer_html, public_url, readable_trace, session_metrics
 from web.store import Store, dumps
@@ -132,6 +134,7 @@ class Workspace:
         state = AgentState(**json.loads(saved["state"]))
         runtime = {**self.config, "retrieval": asdict(self.library.config), "online_enabled": online_enabled}
         pipeline = self.pipeline_factory(runtime)
+        pipeline.profile_store = self.store
         pipeline.literature = self.literature
         publish = self.live_jobs[job_id].publish
         pipeline.set_event_handler(publish)
@@ -192,6 +195,7 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     app = FastAPI(title="PaperAgent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.workspace = workspace
     app.include_router(notes_router(workspace.library, workspace.store))
+    app.include_router(profile_router(workspace, model_ready=pipeline_factory is not None or has_api_key(config)))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
     @app.middleware("http")
@@ -249,7 +253,7 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         question = body.question.strip()
         if not question:
             raise HTTPException(422, "请输入问题。")
-        if not has_api_key(config) and pipeline_factory is None:
+        if not has_api_key(config) and pipeline_factory is None and not parse_profile_turn(question).local_only:
             raise HTTPException(409, "请在项目 .env 中填写 API 密钥，然后重新启动网页服务。")
         return workspace.submit("chat", {"question": question, "online_enabled": body.online_enabled}, session_id)
 

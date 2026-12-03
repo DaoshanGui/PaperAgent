@@ -17,7 +17,10 @@ SEARCH_SCHEMA = {
                                 "description": "Faithful English translation for BM25 only; preserve names, numbers and constraints."},
             "top_k": {"type": "integer", "minimum": 1, "maximum": 50},
             "mode": {"type": "string", "enum": ["dense", "hybrid", "hybrid_rerank"]},
-            "filters": {"type": "object"},
+            "filters": {"type": "object", "properties": {
+                "paper_ids": {"type": "array", "items": {"type": "string"}},
+                "sections": {"type": "array", "items": {"type": "string"}},
+            }, "additionalProperties": False},
         },
         "required": ["query"],
     },
@@ -29,7 +32,8 @@ RETRIEVE_SCHEMA = {
         "type": "object", "additionalProperties": False,
         "properties": {
             "chunk_id": {"type": "string", "minLength": 1},
-            "context": {"type": "integer", "minimum": 0, "maximum": 10},
+            "context": {"type": "integer", "minimum": 0, "maximum": 10,
+                        "description": "Neighbor radius. Use 0 to read the cited passage itself; 1 expands to adjacent passages."},
         },
         "required": ["chunk_id"],
     },

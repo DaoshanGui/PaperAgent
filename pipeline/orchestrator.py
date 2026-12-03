@@ -11,6 +11,7 @@ from pipeline.citations import format_references
 from pipeline.client import NativeProviderClient
 from pipeline.discovery import select_papers
 from pipeline.memory import MEMORY_MODES, ResearchMemory
+from pipeline.profile import generation_guidance, parse_profile_turn, requested_focus
 from pipeline.stages import (
     CompletionClient,
     EvidenceRefinementResult,
@@ -124,6 +125,7 @@ class ResearchPipeline:
         self.online_enabled = self.runtime_config.get("online_enabled", False) is True
         self.literature = literature or ArxivSearch()
         self.paper_importer = paper_importer
+        self.profile_store = None
         self.searcher = (
             searcher if searcher is not None else HybridSearcher(self.config)
         )
@@ -139,6 +141,7 @@ class ResearchPipeline:
             top_k=self.config.result_top_k,
             max_second_retrievals=self.config.max_second_retrievals,
         )
+        self.evidence_loop = None
         self.generate = GenerateStage(client)
         self.memory_stage = MemoryStage(client)
         self.on_event = None
@@ -172,7 +175,12 @@ class ResearchPipeline:
         searcher: Any | None = None,
     ) -> ResearchPipeline:
         """Build the production pipeline against the inherited Provider registry."""
-        return cls(config, client=NativeProviderClient(config), searcher=searcher)
+        from pipeline.evidence_loop import LocalEvidenceLoop
+
+        client = NativeProviderClient(config)
+        pipeline = cls(config, client=client, searcher=searcher)
+        pipeline.evidence_loop = LocalEvidenceLoop(pipeline.searcher, client)
+        return pipeline
 
     def _execute(
         self,
@@ -272,6 +280,18 @@ class ResearchPipeline:
         if not isinstance(user_message, str):
             raise TypeError("user_message must be a string")
         trace = TurnTrace(state.turn_count, user_message)
+        profile = {}
+        if self.profile_store is not None:
+            turn = parse_profile_turn(user_message)
+            profile, notice, answer = turn.apply(self.profile_store)
+            if notice:
+                trace.record("Profile", {}, {"notice": notice}, 0.0)
+            if turn.local_only:
+                trace.finish("ok")
+                state.turn_count += 1
+                state.turn_traces.append(trace)
+                return PipelineResult(answer, [], "meta", "answer", [], trace, usage=summarize_usage([]))
+            user_message = turn.remaining
         history = list(state.messages)
         usage_start = len(getattr(self.client, "usage_calls", []))
         token_before = (
@@ -291,6 +311,8 @@ class ResearchPipeline:
             )
             memory = ResearchMemory(mode=recovered_mode)
         memory_context = memory.context()
+        if focus := requested_focus(profile, user_message):
+            memory_context["user_declared_focus"] = focus
 
         guard_fallback = {
             "action": "clarify",
@@ -389,10 +411,13 @@ class ResearchPipeline:
                             for chunk in item["introduction_chunks"]]
                 refinement = None
             elif nlu["needs_retrieval"]:
-                refinement = self._refine(
-                    trace, nlu["standalone_query"], nlu.get("sparse_query_en"),
-                    context=self._question_context(user_message, history, nlu, memory_context),
-                )
+                context = self._question_context(user_message, history, nlu, memory_context)
+                if self.evidence_loop is not None:
+                    refinement = self.evidence_loop.run(nlu, context, state.citations, trace, self._emit)
+                else:
+                    # Completion-only clients also serve the offline evaluation baseline.
+                    refinement = self._refine(trace, nlu["standalone_query"], nlu.get("sparse_query_en"),
+                                              context=context)
                 evidence = refinement.evidence
                 reflection = refinement.reflection
             else:
@@ -430,6 +455,7 @@ class ResearchPipeline:
             lambda: self.generate.run(
                 user_message, nlu, reflection, evidence, history=history,
                 context=self._question_context(user_message, history, nlu, memory_context),
+                profile_guidance=generation_guidance(profile, user_message),
             ),
             generated_fallback,
         )

@@ -1,4 +1,6 @@
 import {notebook, selectionAnchors, endOf} from './notes.js';
+import {profileEditor, readingHints} from './profile.js';
+document.body.replaceChildren(document.getElementById('workspace-shell').content);
 const $ = (id) => document.getElementById(id);
 let sessionId = localStorage.getItem('paperagent-session');
 let papers = [];
@@ -10,10 +12,14 @@ let submitting = false;
 let readerPaper = null;
 let selectedPassage = '';
 let readerRequest = 0;
+let profileRequest = 0;
 let readerPages = [], selectedAnchors = [];
 let textOffsets = new WeakMap();
 const notes = notebook({el, api, action, refresh: (paper, anchors = []) =>
   openPaper(paper, [], anchors.map(a => ({page: a.page, start: a.start, end: endOf(a)})))});
+const hints = readingHints({el, api, locate: action((paper, link) =>
+  openPaper(paper, [], [{page: link.page, start: link.start, end: endOf(link)}]))});
+const editor = profileEditor({api, el, action, changed: profileChanged});
 let changingSession = true;
 let conversationRequest = 0;
 const liveStreams = new Map();
@@ -41,7 +47,9 @@ async function api(path, options = {}) {
   const response = await fetch(path, {...options, headers});
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(typeof data.detail === 'string' ? data.detail : `请求失败（${response.status}）`);
+    const error = new Error(typeof data.detail === 'string' ? data.detail : `请求失败（${response.status}）`);
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -53,19 +61,39 @@ function action(fn) {
 }
 function setView(view) {
   activeView = view;
-  $('chat-view').hidden = view !== 'chat';
-  $('library-view').hidden = view !== 'library';
-  $('show-chat').classList.toggle('active', view === 'chat');
-  $('show-library').classList.toggle('active', view === 'library');
-  $('page-title').textContent = view === 'chat' ? '问答空间' : '论文库';
+  const titles = {chat: '问答空间', library: '论文库', profile: '个人档案'};
+  for (const name of Object.keys(titles)) {
+    $(name + '-view').hidden = name !== view;
+    $('show-' + name).classList.toggle('active', name === view);
+  }
+  $('page-title').textContent = titles[view];
   $('delete-session').hidden = view !== 'chat' || !sessionId;
+}
+async function refreshProfile() {
+  if (activeView !== 'profile' && $('reader').hidden) return;
+  const request = ++profileRequest;
+  const data = await api('/api/profile');
+  if (request !== profileRequest) return;
+  if (activeView === 'profile') editor.display(data);
+  hints.refresh(data);
+}
+function profileChanged() {
+  localStorage.setItem('paperagent-profile-change', String(Date.now()));
+  return refreshProfile();
+}
+window.addEventListener('storage', action(e => e.key === 'paperagent-profile-change' && refreshProfile()));
+window.addEventListener('focus', action(refreshProfile));
+async function showProfile() {
+  if (!$('reader').hidden) $('close-reader').click();
+  setView('profile');
+  await refreshProfile();
 }
 async function loadStatus() {
   const value = await api('/api/status');
   $('model-label').textContent = value.model;
   const states = {ready: '检索已就绪', missing: '尚未建立索引', incomplete: '索引不完整', stale: '索引需要更新', error: '索引检查失败'};
   $('corpus-status').textContent = states[value.corpus_status] || value.corpus_status;
-  if (!value.api_key_ready) notify('尚未配置 API 密钥。请在项目 .env 中填写密钥并重启服务。你仍可查看和导入论文。');
+  if (!value.api_key_ready) notify('模型问答需要 API 密钥。你可以先编辑个人档案、导入和阅读论文，再在项目 .env 中填写密钥并重启服务。');
 }
 async function loadSessions() {
   const sessions = await api('/api/sessions');
@@ -226,6 +254,12 @@ function renderTurn(turn) {
       }
     }
     article.append(answer);
+    const profileStage = result.trace?.stages.find(s => s.name === '个人档案');
+    if (profileStage) {
+      const shortcut = el('button', 'profile-shortcut', result.trace.stages.length === 1 ? '打开个人档案 ↗' : profileStage.summary + ' 查看档案 ↗');
+      shortcut.onclick = action(showProfile);
+      article.append(shortcut);
+    }
     if (result.references.length) {
       const references = el('div', 'references');
       references.append(el('h3', '', '参考文献'));
@@ -314,6 +348,9 @@ async function loadConversation() {
   const request = ++conversationRequest;
   const data = await api(`/api/sessions/${selected}`);
   if (selected !== sessionId || request !== conversationRequest) return;
+  const previous = new Set(turns.filter(t => t.status === 'completed').map(t => t.id));
+  const profileUpdated = chatSignature && data.turns.some(t => !previous.has(t.id)
+    && t.result?.trace?.stages.some(s => s.name === '个人档案'));
   turns = data.turns;
   renderSessionMetrics(data.metrics);
   const signature = JSON.stringify(turns.map(t => [t.id, t.status]));
@@ -326,6 +363,7 @@ async function loadConversation() {
   }
   syncStreams();
   updateComposer();
+  if (profileUpdated) await profileChanged();
 }
 async function sendQuestion(event) {
   event.preventDefault();
@@ -378,6 +416,7 @@ function externalLink(href, text) {
 }
 async function openPaper(paper, pages = [], locations = [], paragraph = '', save = false) {
   const request = ++readerRequest;
+  hints.close();
   readerPaper = paper;
   readerPages = [];
   textOffsets = new WeakMap();
@@ -399,7 +438,7 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '', save
   }
   const url = `/api/papers/${encodeURIComponent(paper.id)}`;
   $('reader-footer').append(externalLink(url + '/original', '原始文件 ↗'));
-  const [documentData, items] = await Promise.all([api(url + '/reader'), api(url + '/notes')]);
+  const [documentData, items, profile] = await Promise.all([api(url + '/reader'), api(url + '/notes'), api('/api/profile')]);
   if (request !== readerRequest) return;
   readerPages = documentData.pages;
   notes.display(items);
@@ -446,6 +485,7 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '', save
       image.alt = ''; image.loading = 'lazy'; image.draggable = false;
       const layer = el('div', 'pdf-text-layer');
       layer.setAttribute('aria-label', `第 ${page.page} 页文字`);
+      let lastWindow = -1;
       for (const char of page.characters) {
         if (!char.box) {
           const node = document.createTextNode(char.text);
@@ -454,6 +494,8 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '', save
         const [x0,y0,x1,y1] = char.box;
         const highlighted = ranges.some(r => char.offset >= r.start && char.offset < r.end);
         const span = el(highlighted ? 'mark' : 'span', 'pdf-char', char.text);
+        const windowStart = char.offset - char.offset % profile.window_chars;
+        if (windowStart !== lastWindow) { span.dataset.windowStart = windowStart; lastWindow = windowStart; }
         if (within(noted, char.offset)) span.classList.add('annotated');
         textOffsets.set(span.firstChild, char.offset);
         Object.assign(span.style, {left: `${x0 / page.width * 100}%`, top: `${y0 / page.height * 100}%`,
@@ -466,15 +508,15 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '', save
     } else {
       const text = el('pre', 'source-text');
       const chars = Array.from(page.text);
-      const stops = [...new Set([0, chars.length, ...[...ranges, ...noted].flatMap(r => [r.start, r.end])])].sort((a,b) => a-b);
+      const windows = Array.from({length: Math.ceil(chars.length / profile.window_chars)}, (_, i) => i * profile.window_chars);
+      const stops = [...new Set([...windows, chars.length, ...[...ranges, ...noted].flatMap(r => [r.start, r.end])])].sort((a,b) => a-b);
       for (let i = 1; i < stops.length; i++) {
         const start = stops[i-1];
         const node = document.createTextNode(chars.slice(start, stops[i]).join(''));
         textOffsets.set(node, start);
-        if (within(ranges, start) || within(noted, start)) {
-          const part = el(within(ranges, start) ? 'mark' : 'span', within(noted, start) ? 'annotated' : '');
-          part.append(node); text.append(part);
-        } else text.append(node);
+        const part = el(within(ranges, start) ? 'mark' : 'span', within(noted, start) ? 'annotated' : '');
+        if (start % profile.window_chars === 0) part.dataset.windowStart = start;
+        part.append(node); text.append(part);
       }
       section.append(text);
     }
@@ -488,6 +530,7 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '', save
   }
   const target = $('reader-content').querySelector('mark') || $(`source-page-${targets[0]}`);
   if (target) target.scrollIntoView({block: 'center'});
+  hints.open(paper, profile);
   if (save) {
     const pagesByNumber = new Map(readerPages.map(p => [p.page, Array.from(p.text)]));
     const anchors = locations.map(r => ({page: r.page, start: r.start,
@@ -534,6 +577,7 @@ $('delete-session').onclick = action(async () => {
 });
 $('show-chat').onclick = () => setView('chat');
 $('show-library').onclick = action(async () => { setView('library'); await Promise.all([loadPapers(), loadLibraryJobs()]); });
+$('show-profile').onclick = action(showProfile);
 $('composer').onsubmit = action(sendQuestion);
 $('question').onkeydown = (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -547,6 +591,7 @@ $('conversation').addEventListener('click', (event) => {
 });
 $('close-reader').onclick = () => {
   readerRequest++;
+  hints.close();
   $('reader').hidden = true;
   document.body.classList.remove('reading');
   $('reader-content').replaceChildren();

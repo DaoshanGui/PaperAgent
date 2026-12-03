@@ -197,6 +197,12 @@ def guardrail_intent(guard: Mapping[str, Any]) -> str | None:
     return {"clarify": "clarification", "refuse": "out_of_scope"}.get(guard["action"])
 
 
+def _user_focus(memory: Mapping[str, Any]) -> str:
+    focus = memory.get("user_declared_focus")
+    return ("User-declared research focus (resolves the user's reference to their own work; "
+            f"not paper evidence): {prompt_json(focus)}\n") if focus else ""
+
+
 def _context_instruction(context: Mapping[str, Any]) -> str:
     return (
         "The current user request is authoritative. Use conversation history only to resolve what "
@@ -326,7 +332,8 @@ class GuardrailsStage:
             "Use unspecified when no source is requested or inherited. Extract what is requested "
             "regardless of which capabilities this application currently implements.\n"
             f"Topic memory: {prompt_json(scope_memory(memory))}\n"
-            f"Recent dialogue (context only): {prompt_json(list(history[-6:]))}\n"
+            + _user_focus(memory)
+            + f"Recent dialogue (context only): {prompt_json(list(history[-6:]))}\n"
             f"Request: {message}"
         )
         try:
@@ -486,7 +493,8 @@ class NLUStage:
             "A memory entry with history_message refers to the same claim already present in that "
             "zero-based History message; its source IDs remain attached.\n"
             f"Verified memory: {prompt_json(nlu_memory(memory, recent_history))}\n"
-            f"User: {message}"
+            + _user_focus(memory)
+            + f"User: {message}"
         )
 
         def validate(value: dict[str, Any]) -> dict[str, Any]:
@@ -1422,7 +1430,7 @@ class GenerateStage:
         return {**result, "grounding_validation": audit}
 
     def _general_answer(self, nlu: Mapping[str, Any], user_message: str,
-                        history: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+                        history: Sequence[Mapping[str, Any]], profile_guidance: str) -> dict[str, Any]:
         if self.client is None:
             return _generation_failure("General knowledge requires a model client", attempts=0)
         prompt = (
@@ -1431,7 +1439,7 @@ class GenerateStage:
             "paper-specific claims, experimental numbers or current/latest facts. If you cannot explain "
             "the concept reliably, say what is unclear instead of guessing. Return plain answer text "
             "without citation markers or a bibliography.\n"
-            f"Question: {user_message}\nResolved question: {nlu['standalone_query']}"
+            + profile_guidance + f"Question: {user_message}\nResolved question: {nlu['standalone_query']}"
         )
         if nlu["intent"] == "follow_up":
             prompt += (
@@ -1459,9 +1467,12 @@ class GenerateStage:
         evidence: Sequence[Mapping[str, Any]],
         *, history: Sequence[Mapping[str, Any]] = (),
         context: Mapping[str, Any] | None = None,
+        profile_guidance: str = "",
     ) -> dict[str, Any]:
         intent = nlu.get("intent")
         action = reflect.get("action")
+        if reflect.get("source") == "evidence_error":
+            return _non_evidence_response("本轮论文取证未完成，请查看回答过程或 /trace。", "search_error")
         if action == "unsupported":
             return _non_evidence_response(reflect["reason"], "unsupported")
         if nlu.get("request_type") == "paper_discovery" and reflect.get("source") == "safe_fallback":
@@ -1515,7 +1526,7 @@ class GenerateStage:
                 "refuse",
             )
         if nlu.get("knowledge_mode") == "general":
-            return self._general_answer(nlu, user_message, history)
+            return self._general_answer(nlu, user_message, history, profile_guidance)
         if action == "answer" and reflect.get("sufficient") is not True:
             return _generation_failure(
                 "Reflect did not mark the evidence sufficient",
@@ -1596,6 +1607,7 @@ class GenerateStage:
             f"Missing evidence: {reflect.get('missing_information', '')}\n"
             "For a partial answer, answer the supported part and briefly state the specific remaining gap; "
             "never fill that gap from model knowledge.\n"
+            + profile_guidance
             + _context_instruction(context if context is not None else question_context(user_message, history, nlu=nlu))
             + f"Question: {query.strip()}\n"
             f"Evidence: {prompt_json(draft_evidence)}"
@@ -1616,6 +1628,7 @@ class GenerateStage:
             "paper-specific claims require supplied evidence and exact citation tokens. "
             "Remove unsupported claims and unknown citations. Reusing valid citations is allowed. "
             "Return only the corrected answer text.\n"
+            + profile_guidance
             + _context_instruction(context if context is not None else question_context(user_message, history, nlu=nlu))
             + f"Validation errors: {prompt_json(validation['errors'])}\n"
             f"Evidence: {prompt_json(draft_evidence)}\n"
