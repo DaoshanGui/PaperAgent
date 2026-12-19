@@ -9,7 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from eval.datasets import read_jsonl, write_jsonl
-from eval.run_rebuild import CachedClient
+from eval.execution import checked_prediction
+from eval.run_rebuild import CachedClient, checkpoint_predictions
 from local_env import load_local_env
 
 
@@ -66,12 +67,23 @@ def main():
         for path in sorted(checkpoint_dir.glob("dialogue-compressed-*.json")):
             checkpoint = json.loads(path.read_text())
             # Historical published runs used bare lists; new runs carry identity metadata.
-            source.extend(checkpoint["predictions"] if isinstance(checkpoint, dict) else checkpoint)
+            if isinstance(checkpoint, dict):
+                source.extend(checkpoint_predictions(checkpoint, path))
+            else:
+                source.extend(checkpoint)
     else:
         source = read_jsonl(args.output_dir / "per_sample.jsonl")
     rows = [row for row in source if row["task"] == "e2e"]
-    if len(rows) != 70:
-        raise ValueError(f"Wait for all 70 E2E turns; currently found {len(rows)}")
+    expected = {r["id"] for r in read_jsonl(Path("eval/data/E.jsonl"))}
+    if len(rows) != len(expected) or {r["id"] for r in rows} != expected:
+        raise ValueError("Citation audit requires one result for every E2E turn")
+    if any(
+        checked_prediction(r).get("status") != "ok" or r.get("trace_status") != "ok"
+        for r in rows
+    ):
+        raise ValueError(
+            "Resolve failed or degraded E2E turns before auditing citations"
+        )
     chunks = {r["chunk_id"]: r for r in read_jsonl(Path("corpus/chunks.jsonl"))}
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(
@@ -103,7 +115,8 @@ def main():
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
     )
     print(json.dumps(summary, ensure_ascii=False))
+    return int(summary["failed"] > 0)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

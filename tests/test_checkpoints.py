@@ -81,3 +81,9 @@ def test_checkpoint_reuses_only_matching_inputs_and_experiment(tmp_path):
     path.write_text(json.dumps([{'stale': True}]))
     assert run() == first
     assert searcher.calls == 4
+    checkpoint = json.loads(path.read_text())
+    checkpoint['predictions'][0]['retrieved_chunk_ids'] = ['tampered']
+    path.write_text(json.dumps(checkpoint))
+    with pytest.raises(ValueError, match='corrupt checkpoint'):
+        run()
+    assert searcher.calls == 4

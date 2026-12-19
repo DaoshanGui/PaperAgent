@@ -115,6 +115,8 @@ def check_locations(result, library, variant):
 
 @pytest.mark.parametrize("variant", CASES)
 def test_local_loop_in_production_pipeline(tmp_path, monkeypatch, variant):
+    from eval.execution import execution_record
+
     library, config = fixture_workspace(tmp_path, variant)
     pipeline = ResearchPipeline.with_native_provider({"model": "fixture", "retrieval": asdict(config)},
                                                      searcher=FixtureSearcher(config))
@@ -142,6 +144,10 @@ def test_local_loop_in_production_pipeline(tmp_path, monkeypatch, variant):
     if variant != "stop":
         expected.append("retrieve_chunk" if variant == "neighbor" else "search_papers")
     assert calls == expected
+    execution = execution_record(result.trace)
+    assert execution["status"] == "ok"
+    assert execution["evidence_strategy"] == "LocalEvidenceLoop"
+    assert execution["tool_calls"] == expected
     assert [s.meta["tool"] for s in result.trace.stages if s.stage == "EvidenceTool"] == expected
     assert len([r for r in result.usage["calls"] if r["stage"] == "Evidence"]) == len(expected) + 1
     assert state.turn_count == 1 and all(m["role"] != "tool" for m in state.messages)

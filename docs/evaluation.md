@@ -1,12 +1,75 @@
 # 评测指南
 
+## 第一阶段基线
+
+### 1. 离线回归
+
+在项目根目录运行 `make check`。默认使用 `.venvs/paperagent/bin/python`，找不到时使用 `python3`。可以用 `make check PYTHON=/path/to/python` 指定已有环境。GitHub Actions 在 macOS 和 Python 3.11 上根据 `requirements.lock.txt` 安装依赖，运行同一条检查命令。检查覆盖项目语法和未定义名称、评测和测试目录的 Pyflakes 检查以及完整 pytest 测试集，无需密钥、模型权重或下载论文。
+
+改动前的提交 `2d1b5dd` 在未下载语料的工作树中有 500 项通过，1 项跳过。缺少 `corpus/chunks.jsonl` 时，220 轮 Token 评测的输入构建测试会明确跳过。统计时请把通过、跳过和已知失败分开。
+
+[已知缺陷测试](../tests/test_known_regressions.py)保留了 7 个可复现的问题。只对指定症状使用严格的 `xfail`。新异常和意外通过都会使 CI 失败。修复时移除对应标记并保留测试。要直接看到原始失败，可运行 `python -m pytest tests/test_known_regressions.py --runxfail -q`。
+
+| 序号 | 待修复行为 |
+|---|---|
+| 1 | 只有元数据的示例论文阻止新上传的有效文档建立索引 |
+| 2 | 首次启动后下载的示例全文在重启时没有同步 |
+| 3 | 没生成段落的短文档仍显示已索引 |
+| 4 | 限定论文检索会遗漏全库排名第 21 的唯一合格段落 |
+| 5 | 带空格的合法引用通过审核后未进入记忆 |
+| 6 | 无法识别的记忆版本会阻断会话指标读取 |
+| 7 | 包含研究问题的档案声明会吞掉后续找论文请求 |
+
+### 2. 检索排名复核
+
+按 [README](../README.md#示例论文与终端) 准备 20 篇公开示例论文、索引和两份本地模型缓存。运行 `make baseline`。它会先校验 M、I、R、B、E 及长对话数据，再用 CPU 检索并校验结果。默认缓存目录为 `.cache/models`，可用 `CACHE_DIR` 覆盖。为保留原始结果，输出目录须为新目录。下面第二条命令只读已有结果。
+
+```bash
+make baseline OUTPUT_DIR=eval/results/cpu-run-01
+make verify-baseline OUTPUT_DIR=eval/results/cpu-run-01
+```
+
+[冻结记录](../eval/baselines/retrieval_2d1b5dd.json)来自修改前的 `2d1b5dd`。R 集有 100 道原始查询，每题只标记一个目标段落。直接用原始查询检索，不做英文改写。Hit@K 表示目标出现在前 K 个结果中的题目比例。README 的 39.98% 衡量另一组 50 道验证题的多相关段落召回率，两者的分母和标注不同。
+
+| 检索方式 | 有效题数 | Hit@1 | Hit@5 | Hit@10 |
+|---|---:|---:|---:|---:|
+| 稠密检索 | 100/100 | 27% | 57% | 72% |
+| 混合检索 | 100/100 | 13% | 43% | 58% |
+| 混合检索加重排序 | 100/100 | 30% | 65% | 83% |
+
+校验器核对题集摘要、语料指纹、模型版本和检索参数，从 `per_sample.jsonl` 独立重算命中率并核对 `summary.json`。它还按题号核对目标排名，以及各组前 10 个段落 ID 和顺序的摘要。缺题、重复、执行异常、目标变化或排序变化均返回非零退出码。平台或模型引起的排序差异需逐题检查。基线不会自动更新。
+
+### 3. 反思实验
+
+两个运行入口共用 30 道题、固定的标注查询和同一组反思开关。24 道可回答题在第一次检索时尝试移除目标论文，另 6 道题需要因证据不足拒答。`first_pass_removed` 只统计确实删掉候选的有效题，候选原本未包含目标论文时不会虚报干预成功。
+
+| 模式 | 反思行为 | 允许检索次数 | 脚本对照实际检索次数 |
+|---|---|---:|---:|
+| `off` | 停用反思模型，有证据时尝试回答 | 1 | 30 |
+| `no_retry` | 判断证据充分性，禁止重试 | 1 | 30 |
+| `on` | 按反思决策最多重试一次 | 1 至 2 | 60 |
+
+[离线对照记录](../eval/baselines/reflection_controls.json)和[回归测试](../tests/test_reflection_evaluation.py)使用真实编排器、合成候选和脚本回复。旧程序每组 30 次都降级成澄清，检索 0 次，却按是否拒答给出 80%。这批旧分数作废。修复后，脚本在 `on` 组强制重试，故意给出错误澄清，验证路径通过且决策得分为零。真实模型可以在第一次取得充分证据时直接回答。离线对照仅验证执行和评分逻辑。
+
+完成索引和密钥配置后，可单独运行真实模型实验。以下命令会消耗 API 额度。
+
+```bash
+python -m eval.run_rebuild --suite reflect --device cpu --output-dir eval/results/reflect-run-01
+```
+
+1. 查看 `per_sample.jsonl` 中的 `status`、`trace_status`、`error` 和 `evidence_strategy`。反思消融测的是 `EvidenceRefiner`，线上工具调用路径使用 `LocalEvidenceLoop`，后者另有离线流程测试。组件分数只适用于被测路径。
+2. `ok` 表示执行有效，程序错误或执行路径不符记为 `failed`，流水线回退记为 `degraded`。依赖失败历史的后续轮次标为 `skipped`，长对话脚本沿用 `blocked`。结果仍保留在请求总数中。执行未完成时命令返回非零，单纯决策错误由指标反映。
+3. `accuracy` 按有效请求精确匹配动作，`accuracy_all_requested` 按全部请求计分。没有有效请求时前者为 `null`。澄清、拒答和回答分别计分。`pipeline_success_all_requested` 还要求路由、检索和引用都满足标注，无法据此单独判断回答语义是否正确。
+4. `run_rebuild` 会校验断点摘要和样本完整性。代码、配置、题集或索引变化时使用新目录。原目录中的失败记录不会因续跑变为成功。E 集是 M 集中的 70 轮，连续对话评测利用压缩记忆组同轮结果，不在记忆 Token 统计中重复计费。
+5. 这些数据使用模型辅助标注，仍待[人工语义复核](../eval/review/README.md)。检索排名和脚本验证都不能证明真实用户问答质量。
+
 ## 1. 检查环境和问答流程
 
 在项目根目录激活虚拟环境，然后运行：
 
 ```bash
 python -m pip install -r requirements-dev.txt
-python -m pytest -q
+make check
 ```
 
 只检查网页相关功能：`python -m pytest tests/test_web.py -q`。这组测试使用离线模型响应，覆盖会话恢复、原文导入、索引切换、引用渲染和请求校验，不调用付费 API。后端使用 [FastAPI](https://fastapi.tiangolo.com/)，复用 `ResearchPipeline`；新增前端时也可以直接调用 `/api/` 下的接口，接口定义见 `/openapi.json`。写入请求需要 `X-PaperAgent: workspace` 请求头。

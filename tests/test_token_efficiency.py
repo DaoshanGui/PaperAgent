@@ -37,9 +37,10 @@ def test_missing_provider_usage_cannot_be_reported_as_savings():
                             'trace_status': 'degraded', 'elapsed_seconds': 1}], [])
 
 
-def test_judge_cannot_reward_refusing_an_answerable_question():
-    records = [{'calls': [call('Reflect', 100, 20)], 'trace_status': 'ok', 'elapsed_seconds': 1,
-                'expected_action': 'answer', 'action': 'clarify'}]
+@pytest.mark.parametrize('status, action', [('ok', 'clarify'), ('degraded', 'answer')])
+def test_judge_cannot_reward_wrong_action_or_degraded_execution(status, action):
+    records = [{'calls': [call('Reflect', 100, 20)], 'trace_status': status, 'elapsed_seconds': 1,
+                'expected_action': 'answer', 'action': action}]
     judgments = [{'correct': True, 'grounded': True, 'calls': [call('Judge', 100, 20)]}]
     summary = summarize_records(records, judgments)
     assert summary['raw_judge_passes'] == 1

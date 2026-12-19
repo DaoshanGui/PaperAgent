@@ -1,0 +1,91 @@
+{
+  "source_commit": "2d1b5dd3577640d0301926e7d04e0b0b9d975f58",
+  "purpose": "Execution checks only. Scripted model and synthetic hits. Do not infer model quality.",
+  "question_set": "M.jsonl",
+  "dataset_sha256": "e44448d27cf42737b8439d92a644abf901777602fc01d92f82371c96a51e4956",
+  "legacy_invalid": {
+    "off": {
+      "requested": 30,
+      "trace_statuses": {
+        "degraded": 30
+      },
+      "actions": {
+        "clarify": 30
+      },
+      "retrieval_attempts": 0,
+      "evaluated": 0,
+      "legacy_binary_accuracy": 0.8
+    },
+    "no_retry": {
+      "requested": 30,
+      "trace_statuses": {
+        "degraded": 30
+      },
+      "actions": {
+        "clarify": 30
+      },
+      "retrieval_attempts": 0,
+      "evaluated": 0,
+      "legacy_binary_accuracy": 0.8
+    },
+    "on": {
+      "requested": 30,
+      "trace_statuses": {
+        "degraded": 30
+      },
+      "actions": {
+        "clarify": 30
+      },
+      "retrieval_attempts": 0,
+      "evaluated": 0,
+      "legacy_binary_accuracy": 0.8
+    }
+  },
+  "offline_control": {
+    "off": {
+      "requested": 30,
+      "trace_statuses": {
+        "ok": 30
+      },
+      "actions": {
+        "answer": 30
+      },
+      "retrieval_attempts": 30,
+      "evaluated": 30,
+      "first_pass_removed": 24,
+      "retried": 0,
+      "correct": 24,
+      "pipeline_success_all_requested": 0
+    },
+    "no_retry": {
+      "requested": 30,
+      "trace_statuses": {
+        "ok": 30
+      },
+      "actions": {
+        "clarify": 30
+      },
+      "retrieval_attempts": 30,
+      "evaluated": 30,
+      "first_pass_removed": 24,
+      "retried": 0,
+      "correct": 0,
+      "pipeline_success_all_requested": 0
+    },
+    "on": {
+      "requested": 30,
+      "trace_statuses": {
+        "ok": 30
+      },
+      "actions": {
+        "clarify": 30
+      },
+      "retrieval_attempts": 60,
+      "evaluated": 30,
+      "first_pass_removed": 24,
+      "retried": 30,
+      "correct": 0,
+      "pipeline_success_all_requested": 0
+    }
+  }
+}

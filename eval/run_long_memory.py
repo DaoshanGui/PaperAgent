@@ -17,6 +17,7 @@ from agent import AgentState
 from config import has_api_key, load_config
 from eval.checkpoints import experiment_identity, fingerprint, prepare_run
 from eval.datasets import read_jsonl
+from eval.execution import execution_record
 from eval.long_memory_data import DEFAULT_DATA, validate
 from pipeline.client import NativeProviderClient
 from pipeline.memory import ResearchMemory
@@ -311,6 +312,7 @@ def run_dialogue(
                 answer = result.answer
                 record["trace"] = result.trace.to_dict()
                 record["pipeline_trace_status"] = result.trace.status
+                record.update(execution_record(result.trace))
                 record["gold_retrieved"] = bool(
                     {r["chunk_id"] for r in row["references"]}.intersection(
                         item["chunk_id"] for item in result.evidence
@@ -322,7 +324,7 @@ def run_dialogue(
             record["answer"] = answer
             # Wall time excludes the offline scorer, whose costs are recorded separately.
             record["task_elapsed_ms"] = (time.monotonic() - started) * 1000
-            if row["probe"]:
+            if row["probe"] and record["status"] == "ok":
                 record["references"] = row["references"]
                 record["criteria"] = row["criteria"]
                 record["recent_history_before_probe"] = history[:-2][-6:]
@@ -360,7 +362,7 @@ def run_dialogue(
             judge_calls=deepcopy(getattr(judge, "events", [])[judge_event_start:]),
         )
         records.append(record)
-        if record["status"] == "failed":
+        if record["status"] != "ok":
             for remaining in rows[len(records) :]:
                 records.append(
                     {
@@ -505,13 +507,13 @@ def summarize(records: list[dict]) -> dict:
                 if not call.get("cached")
             ),
             "e2e_probes_with_gold_retrieved": sum(
-                row.get("gold_retrieved", False) for row in probes
+                row["status"] == "ok" and row.get("gold_retrieved", False) for row in probes
             ),
         }
     return output
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA)
     parser.add_argument(
@@ -567,7 +569,7 @@ def main() -> None:
     }
     if args.dry_run:
         print(json.dumps(plan, ensure_ascii=False, indent=2))
-        return
+        return 0
     config = load_config()
     config.update(temperature=0, thinking=False)
     if args.model:
@@ -667,7 +669,8 @@ def main() -> None:
         args.output_dir / "review_queue.json", [row for row in records if row["probe"]]
     )
     print(json.dumps(summarize(records), ensure_ascii=False, indent=2))
+    return int(any(r["status"] != "ok" or r["judge_status"] == "failed" for r in records))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

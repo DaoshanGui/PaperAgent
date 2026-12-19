@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-EVALUATION_STATUSES = ("ok", "failed", "skipped", "unevaluable")
+EVALUATION_STATUSES = ("ok", "failed", "degraded", "skipped", "unevaluable")
 
 
 def status_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
@@ -23,7 +23,9 @@ def status_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
 def _coverage(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     counts = status_counts(rows)
     return {
+        "requested": len(rows),
         "evaluated": counts["ok"],
+        "degraded": counts["degraded"],
         "failed": counts["failed"],
         "skipped": counts["skipped"],
         "unevaluable": counts["unevaluable"],
@@ -167,17 +169,18 @@ def recall_at_k(
 def classification_accuracy(
     rows: Sequence[Mapping[str, Any]], expected_key: str, predicted_key: str
 ) -> dict[str, Any]:
-    """Accuracy for boundary/refusal decisions with standard coverage fields."""
+    """Exact decision match, both for valid predictions and for all requests."""
     valid = _ok_rows(rows)
-    coverage = _coverage(rows)
+    correct = sum(
+        row.get(expected_key) is not None
+        and row[expected_key] == row.get(predicted_key)
+        for row in valid
+    )
     return {
-        "accuracy": (
-            sum(row.get(expected_key) == row.get(predicted_key) for row in valid)
-            / len(valid)
-            if valid
-            else None
-        ),
-        **coverage,
+        "correct": correct,
+        "accuracy": correct / len(valid) if valid else None,
+        "accuracy_all_requested": correct / len(rows) if rows else None,
+        **_coverage(rows),
     }
 
 
@@ -230,6 +233,9 @@ def pipeline_success(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         )
     coverage = _coverage(rows)
     return {
+        "success_rate_all_requested": (
+            sum(bool(item["success"]) for item in details) / len(rows) if rows else None
+        ),
         "success_rate": (
             sum(bool(item["success"]) for item in details) / len(details)
             if details
@@ -273,6 +279,10 @@ def token_overhead(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         context_values = [int(row.get("context_chars", 0) or 0) for row in valid]
         totals = [left + right for left, right in zip(input_values, output_values)]
         results[mode] = {
+            "recorded_tokens_all_requested": sum(
+                (row.get("input_tokens") or 0) + (row.get("output_tokens") or 0)
+                for row in mode_rows
+            ),
             "avg_input_tokens": sum(input_values) / len(valid) if valid else None,
             "avg_output_tokens": sum(output_values) / len(valid) if valid else None,
             "avg_total_tokens": sum(totals) / len(valid) if valid else None,
@@ -281,7 +291,14 @@ def token_overhead(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         }
     baseline = results["off"]["avg_total_tokens"]
     for mode in ("on", "compressed"):
-        current = results[mode]["avg_total_tokens"]
+        compared = [row for row in rows if row.get("mode") in {"off", mode}]
+        paired = (
+            all(row.get("status") == "ok" for row in compared)
+            and results[mode]["requested"] == results["off"]["requested"]
+            and {r.get("id") for r in compared if r["mode"] == mode}
+            == {r.get("id") for r in compared if r["mode"] == "off"}
+        )
+        current = results[mode]["avg_total_tokens"] if paired else None
         results[mode]["total_token_delta_vs_off"] = (
             current - baseline if current is not None and baseline is not None else None
         )

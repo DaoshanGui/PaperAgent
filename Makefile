@@ -1,0 +1,27 @@
+PYTHON ?= $(if $(wildcard .venvs/paperagent/bin/python),.venvs/paperagent/bin/python,python3)
+CACHE_DIR ?= .cache/models
+OUTPUT_DIR ?= eval/results/baseline-$(shell date -u +%Y%m%dT%H%M%SZ)
+export HF_HUB_OFFLINE = 1
+export TRANSFORMERS_OFFLINE = 1
+export HF_HUB_DISABLE_PROGRESS_BARS = 1
+export TOKENIZERS_PARALLELISM = false
+export OMP_NUM_THREADS = 1
+export MKL_NUM_THREADS = 1
+
+.PHONY: check baseline verify-baseline
+
+check:
+	$(PYTHON) -B -m ruff check --isolated --no-cache --select E9,F63,F7,F82 .
+	$(PYTHON) -B -m ruff check --isolated --no-cache --select F eval tests
+	$(PYTHON) -B -m pytest -p no:cacheprovider -q -rsx
+
+baseline: OUTPUT_DIR := $(OUTPUT_DIR)
+baseline:
+	@test ! -e "$(OUTPUT_DIR)" || { echo "Choose a new OUTPUT_DIR to preserve existing results"; exit 1; }
+	$(PYTHON) -B -m eval.validate_datasets
+	$(PYTHON) -B -m eval.long_memory_data --validate-only
+	$(PYTHON) -B -m eval.run_evaluation --suite retrieval --device cpu --cache-dir "$(CACHE_DIR)" --output-dir "$(OUTPUT_DIR)"
+	$(PYTHON) -B -m eval.verify_baseline "$(OUTPUT_DIR)"
+
+verify-baseline:
+	$(PYTHON) -B -m eval.verify_baseline "$(OUTPUT_DIR)"

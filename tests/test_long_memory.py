@@ -284,6 +284,20 @@ def test_e2e_runs_real_pipeline_with_evaluation_only_memory_switch(variant):
         assert all(not row["memory_after"]["facts"] for row in result)
 
 
+def test_degraded_probe_blocks_dependent_history_and_is_not_judged():
+    from tests.support import FakeSearcher, standard_client
+
+    probe = next(row for row in build() if row["probe"])
+    result = run_dialogue(
+        [probe, build()[-1]], variant="on", suite="e2e",
+        client=standard_client(Reflect=["bad", "bad"]), judge=Client(),
+        retrieval=RetrievalConfig(), searcher=FakeSearcher(),
+    )
+    assert [r["status"] for r in result] == ["degraded", "blocked"]
+    assert result[0]["judge_status"] == "not_run"
+    assert summarize(result)["e2e/on"]["answer_success_rate_all_probes"] == 0
+
+
 def test_cli_resume_is_free_and_changed_budget_rejects_checkpoint(
     tmp_path, monkeypatch
 ):

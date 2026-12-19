@@ -625,6 +625,13 @@ def _validate_main(rows: Sequence[Mapping[str, Any]]) -> Counter[str]:
             or row["refusal_reason"] == "insufficient_evidence"
         ):
             raise DatasetValidationError(f"M/{row['id']} refusal labels conflict")
+        expected = "refuse" if row["should_refuse"] else (
+            "clarify" if row["intent"] == "clarification" else "answer"
+        )
+        if row["expected_action"] != expected:
+            raise DatasetValidationError(f"M/{row['id']} expected action conflicts with labels")
+        if row["requires_second_retrieval"] and row["should_refuse"]:
+            raise DatasetValidationError(f"M/{row['id']} retry and refusal probes overlap")
         marker = row["unanswerable_marker"]
         if not isinstance(marker, str):
             raise DatasetValidationError(

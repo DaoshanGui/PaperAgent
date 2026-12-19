@@ -1,0 +1,78 @@
+{
+  "source_commit": "2d1b5dd3577640d0301926e7d04e0b0b9d975f58",
+  "timestamp": "2026-12-19T09:03:51.807376+00:00",
+  "python": "3.11.16",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "dataset": "R.jsonl",
+  "dataset_sha256": "ef21387fa1fe5b632576662856cd7f59355ce55dab64db7a374f7a6f19159f89",
+  "queries": 100,
+  "rank_order": "Ascending question ID. 0 means not in top 10.",
+  "index_manifest": {
+    "index_version": 2,
+    "corpus_fingerprint": "1bd6c422690d97fb724582788711faf7ab1e67518fd0607c83e9bd833cf4b799",
+    "paper_count": 20,
+    "chunk_count": 1759,
+    "model_revisions": {
+      "BAAI/bge-m3": "5617a9f61b028005a4858fdac845db406aefb181",
+      "BAAI/bge-reranker-base": "2cfc18c9415c912f9d8155881c133215df768a70"
+    }
+  },
+  "retrieval_config": {
+    "batch_size": 16,
+    "chunk_size": 1000,
+    "chunk_strategy": "sliding",
+    "dense_model": "BAAI/bge-m3",
+    "dense_top_k": 20,
+    "device": "cpu",
+    "index_version": 2,
+    "min_chunk_chars": 40,
+    "overlap": 200,
+    "random_seed": 42,
+    "rerank_top_n": 40,
+    "reranker_model": "BAAI/bge-reranker-base",
+    "result_top_k": 5,
+    "rrf_k": 5,
+    "sparse_top_k": 20
+  },
+  "results": {
+    "dense": {
+      "hit@1": 0.27,
+      "hit@5": 0.57,
+      "hit@10": 0.72,
+      "top10_sha256": "48eafa5b9390d26d231a0ed0c7f64a768365cf1405f5927c9916fa1089b3ad52",
+      "gold_ranks": [
+        4, 0, 1, 0, 1, 0, 1, 0, 2, 0, 1, 1, 3, 4, 0, 1, 3, 0, 0, 2,
+        5, 7, 7, 2, 3, 0, 9, 9, 1, 1, 1, 6, 9, 6, 1, 0, 2, 1, 2, 1,
+        8, 5, 1, 7, 3, 2, 0, 1, 0, 1, 3, 2, 3, 0, 2, 1, 0, 9, 5, 0,
+        1, 1, 0, 1, 0, 2, 0, 0, 2, 1, 5, 0, 4, 8, 10, 0, 0, 1, 3, 7,
+        2, 0, 10, 1, 1, 2, 4, 0, 7, 1, 0, 0, 1, 4, 0, 2, 1, 2, 0, 1
+      ]
+    },
+    "hybrid": {
+      "hit@1": 0.13,
+      "hit@5": 0.43,
+      "hit@10": 0.58,
+      "top10_sha256": "e3156bfcd99b95cbf04e57e86389774e2f76a8d1ff8798e54c759bdf19dc6e2e",
+      "gold_ranks": [
+        5, 0, 3, 2, 1, 0, 5, 0, 2, 0, 3, 3, 7, 5, 0, 1, 6, 0, 0, 5,
+        6, 0, 0, 5, 9, 0, 0, 4, 1, 1, 1, 6, 0, 0, 1, 0, 2, 4, 1, 6,
+        0, 0, 1, 0, 9, 2, 0, 5, 0, 1, 5, 4, 9, 0, 9, 2, 0, 6, 0, 0,
+        1, 4, 0, 1, 0, 3, 0, 0, 2, 5, 7, 0, 0, 0, 0, 0, 0, 1, 3, 0,
+        3, 0, 0, 5, 2, 2, 7, 0, 0, 8, 0, 0, 6, 6, 0, 2, 2, 1, 0, 2
+      ]
+    },
+    "hybrid_rerank": {
+      "hit@1": 0.3,
+      "hit@5": 0.65,
+      "hit@10": 0.83,
+      "top10_sha256": "83803068c4a220c2d447607f1abdc2f1d9c461723d0d35610e54d3fe065c8586",
+      "gold_ranks": [
+        2, 8, 1, 1, 1, 0, 1, 7, 1, 0, 6, 1, 3, 7, 2, 1, 1, 0, 5, 3,
+        2, 10, 7, 3, 2, 9, 7, 5, 1, 1, 1, 6, 4, 2, 2, 2, 3, 1, 3, 2,
+        0, 0, 1, 3, 4, 2, 0, 1, 0, 1, 6, 2, 6, 0, 2, 1, 0, 2, 4, 0,
+        1, 1, 6, 1, 9, 1, 0, 0, 1, 1, 3, 0, 3, 7, 6, 6, 0, 1, 3, 7,
+        4, 2, 2, 1, 1, 3, 2, 0, 5, 3, 0, 6, 1, 1, 0, 2, 1, 1, 4, 1
+      ]
+    }
+  }
+}

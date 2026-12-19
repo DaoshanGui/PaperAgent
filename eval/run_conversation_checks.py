@@ -95,6 +95,7 @@ def main(argv=None):
     from agent import AgentState
     from config import load_config
     from corpus.indexing import build_indexes
+    from eval.execution import execution_record
     from pipeline.orchestrator import ResearchPipeline
     from retrieval.config import RetrievalConfig
 
@@ -113,10 +114,13 @@ def main(argv=None):
                 pipeline = ResearchPipeline.with_native_provider(config)
                 result = pipeline.run(case["question"], AgentState(messages=case["history"].copy(), memory_mode="on"))
                 errors = check_result(case, result)
-                record = {"case": case["id"], "errors": errors, "result": result.to_dict()}
+                execution = execution_record(result.trace)
+                if execution["status"] != "ok" and not errors:
+                    errors.append(execution["error"])
+                record = {"case": case["id"], **execution, "errors": errors, "result": result.to_dict()}
             except Exception as exc:  # noqa: BLE001 - record each failed case and exit nonzero
                 errors = [f"{type(exc).__name__}: {exc}"]
-                record = {"case": case["id"], "errors": errors}
+                record = {"case": case["id"], "status": "failed", "errors": errors}
             (args.output_dir / f"{case['id']}.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
             if errors:
                 failures.append(case["id"])

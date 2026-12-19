@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import platform
 import sys
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
 from datetime import UTC, datetime
@@ -15,6 +17,7 @@ from typing import Any
 
 from agent import AgentState
 from config import has_api_key, load_config
+from eval import reflection
 from eval.datasets import (
     DATASET_NAMES,
     INTENT_COUNTS,
@@ -25,6 +28,7 @@ from eval.datasets import (
     validate_datasets,
     write_jsonl,
 )
+from eval.execution import checked_prediction, execution_record
 from eval.metrics import (
     citation_metrics,
     classification_accuracy,
@@ -43,7 +47,7 @@ from pipeline.stages import GuardrailsStage, NLUStage, guardrail_intent
 from providers import detect_provider
 from retrieval.config import RetrievalConfig
 from retrieval.hybrid_search import HybridSearcher
-from retrieval.manifest import load_manifest
+from retrieval.manifest import index_status, load_manifest
 
 RETRIEVAL_MODES = ("dense", "hybrid", "hybrid_rerank")
 MEMORY_MODES = ("off", "on", "compressed")
@@ -51,6 +55,14 @@ MEMORY_MODES = ("off", "on", "compressed")
 
 class EvaluationConfigurationError(RuntimeError):
     """Raised before a run when required external configuration is absent."""
+
+
+def require_index(config: RetrievalConfig) -> None:
+    health = index_status(config)
+    if not health["ready"]:
+        raise EvaluationConfigurationError(
+            health["error"] or "missing or stale retrieval index"
+        )
 
 
 def _failure(
@@ -140,8 +152,11 @@ def run_intent(client: Any, data_dir: Path) -> list[dict[str, Any]]:
             history = row.get("history", [])
             guard = guardrails.run(row["query"], {}, history)
             intent = guardrail_intent(guard)
-            result = ({**guard, "intent": intent} if intent is not None
-                      else stage.run(row["query"], history, {}))
+            result = (
+                {**guard, "intent": intent}
+                if intent is not None
+                else stage.run(row["query"], history, {})
+            )
             predictions.append(
                 {
                     "id": row["id"],
@@ -177,9 +192,7 @@ def run_rewrite(client: Any, data_dir: Path) -> list[dict[str, Any]]:
     stage = NLUStage(client)
     predictions: list[dict[str, Any]] = []
     rows = [
-        row
-        for row in read_jsonl(Path(data_dir) / "M.jsonl")
-        if row["requires_rewrite"]
+        row for row in read_jsonl(Path(data_dir) / "M.jsonl") if row["requires_rewrite"]
     ]
     for row in rows:
         before = _token_snapshot(client)
@@ -257,17 +270,24 @@ def _pipeline_checks(
     evidence_ids = {str(item["chunk_id"]) for item in result.evidence}
     citations = {str(item) for item in result.citations}
     expected_action = str(row["expected_action"])
+    execution = execution_record(result.trace)
     routing_ok = result.intent == row["intent"]
-    if row["needs_retrieval"] and truth:
-        retrieval_ok = truth.issubset(evidence_ids)
-    elif row["needs_retrieval"]:
-        retrieval_ok = bool(state.retrieval_state.get("attempts"))
-    else:
-        retrieval_ok = not state.retrieval_state.get("needs_retrieval", False)
-    answer_or_refusal_ok = result.action == expected_action
-    if expected_action in {"answer", "partial_answer"} and row["needs_retrieval"]:
-        citations_ok = bool(citations) and truth.issubset(citations) and citations.issubset(
+    if row["needs_retrieval"]:
+        retrieval_ok = execution["retrieval_attempts"] > 0 and truth.issubset(
             evidence_ids
+        )
+    else:
+        retrieval_ok = execution[
+            "retrieval_attempts"
+        ] == 0 and not state.retrieval_state.get("needs_retrieval", False)
+    answer_or_refusal_ok = (
+        execution["status"] == "ok" and result.action == expected_action
+    )
+    if expected_action in {"answer", "partial_answer"} and row["needs_retrieval"]:
+        citations_ok = (
+            bool(citations)
+            and truth.issubset(citations)
+            and citations.issubset(evidence_ids)
         )
     else:
         citations_ok = not citations
@@ -283,7 +303,8 @@ def _pipeline_checks(
         "predicted_action": result.action,
         "answer": result.answer,
         "trace": result.trace.to_dict(),
-        "trace_status": result.trace.status,
+        "expected_action": expected_action,
+        **execution,
     }
 
 
@@ -307,7 +328,6 @@ def run_e2e(
                 {
                     "id": row["id"],
                     "task": "e2e",
-                    "status": "ok",
                     **_pipeline_checks(row, result, state),
                     **_token_delta(client, before),
                 }
@@ -319,6 +339,42 @@ def run_e2e(
     return predictions
 
 
+def run_reflect_case(row, mode, runtime, client, searcher):
+    """Record an intervention even if a programming error bypassed the refiner."""
+    before = _token_snapshot(client)
+    meta = {
+        "mode": mode,
+        "expected_action": row["expected_action"],
+        "expected_refuse": row["should_refuse"],
+        "query_control": "fixed_gold_annotation",
+        "intervention": "first_pass_gold_paper_removal"
+        if row["requires_second_retrieval"]
+        else "none",
+    }
+    pipeline, probe = reflection.controlled_pipeline(
+        runtime, client, searcher, row, mode
+    )
+    state = AgentState(messages=list(row["history"]))
+    try:
+        result = pipeline.run(row["query"], state)
+        checks = _pipeline_checks(row, result, state)
+        pred = {
+            "id": row["id"],
+            "task": "reflect",
+            **meta,
+            **checks,
+            "predicted_refuse": result.action == "refuse",
+        }
+    except Exception as exc:  # noqa: BLE001 - retain the request in the denominator
+        pred = _failure(row, "reflect", exc, **meta, retrieval_attempts=probe.calls)
+    pred.update(
+        _token_delta(client, before),
+        candidate_calls=probe.calls,
+        removed_chunk_ids=probe.removed_ids,
+    )
+    return checked_prediction(pred)
+
+
 def run_reflect_ablation(
     provider_config: Mapping[str, Any],
     retrieval: RetrievalConfig,
@@ -327,57 +383,14 @@ def run_reflect_ablation(
     *,
     searcher: Any | None = None,
 ) -> list[dict[str, Any]]:
-    rows = [
-        row
-        for row in read_jsonl(Path(data_dir) / "M.jsonl")
-        if row["requires_second_retrieval"]
-        or row["refusal_reason"] == "insufficient_evidence"
+    rows = reflection.select_probes(read_jsonl(Path(data_dir) / "M.jsonl"))
+    runtime = _runtime_config(provider_config, retrieval)
+    active_searcher = searcher if searcher is not None else HybridSearcher(retrieval)
+    return [
+        run_reflect_case(row, mode, runtime, client, active_searcher)
+        for mode in reflection.MODES
+        for row in rows
     ]
-    predictions: list[dict[str, Any]] = []
-    for mode, budget in (("off", 0), ("on", 1)):
-        mode_config = RetrievalConfig(
-            **{
-                field.name: getattr(retrieval, field.name)
-                for field in fields(RetrievalConfig)
-                if field.name != "max_second_retrievals"
-            },
-            max_second_retrievals=budget,
-        )
-        runtime = _runtime_config(provider_config, mode_config)
-        pipeline = ResearchPipeline(runtime, client=client, searcher=searcher)
-        for row in rows:
-            state = AgentState(messages=list(row["history"]))
-            before = _token_snapshot(client)
-            try:
-                result = pipeline.run(row["query"], state)
-                predictions.append(
-                    {
-                        "id": row["id"],
-                        "task": "reflect",
-                        "mode": mode,
-                        "status": "ok",
-                        "expected_refuse": bool(row["should_refuse"]),
-                        "predicted_refuse": result.action == "refuse",
-                        "predicted_action": result.action,
-                        "trace_status": result.trace.status,
-                        "retrieval_attempts": len(
-                            state.retrieval_state.get("attempts", [])
-                        ),
-                        **_token_delta(client, before),
-                    }
-                )
-            except Exception as exc:  # noqa: BLE001 - preserve per-sample failures
-                predictions.append(
-                    _failure(
-                        row,
-                        "reflect",
-                        exc,
-                        mode=mode,
-                        expected_refuse=bool(row["should_refuse"]),
-                        **_token_delta(client, before),
-                    )
-                )
-    return predictions
 
 
 def _retained_memory_items(memory: Mapping[str, Any]) -> list[str]:
@@ -396,6 +409,60 @@ def _retained_memory_items(memory: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(values))
 
 
+def run_dialogue(rows, mode, client, searcher, runtime, e_by_source):
+    """A failed turn invalidates dependent history, not other dialogues."""
+    state = AgentState(memory_mode=mode)
+    pipeline = ResearchPipeline(runtime, client=client, searcher=searcher)
+    predictions = []
+    blocked_by = None
+    for row in rows:
+        before = _token_snapshot(client)
+        if blocked_by is not None:
+            checks = {
+                "status": "skipped",
+                "error": f"prior turn {blocked_by} did not complete",
+            }
+        else:
+            try:
+                result = pipeline.run(row["query"], state)
+                checks = _pipeline_checks(row, result, state)
+            except Exception as exc:  # noqa: BLE001 - record exceptions not handled by the pipeline
+                checks = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+            if checks["status"] != "ok":
+                blocked_by = row["id"]
+
+        checks.update(_token_delta(client, before))
+        required = list(
+            dict.fromkeys(
+                row["required_entities"]
+                + row["required_constraints"]
+                + row["comparison_targets"]
+                + row["ground_truth_chunk_ids"]
+            )
+        )
+        memory = {"required_items": required}
+        if checks["status"] == "ok":
+            context = ResearchMemory.from_dict(state.research_memory, mode).context()
+            memory.update(
+                retained_items=_retained_memory_items(state.research_memory),
+                context_chars=len(json.dumps(context, ensure_ascii=False)),
+                compression_count=state.research_memory.get("compression_count", 0),
+            )
+        predictions.append(
+            dict(id=row["id"], task="memory", mode=mode, **memory, **checks)
+        )
+        if mode == "compressed" and row["id"] in e_by_source:
+            predictions.append(
+                dict(
+                    id=e_by_source[row["id"]]["id"],
+                    source_turn_id=row["id"],
+                    task="e2e",
+                    **checks,
+                )
+            )
+    return predictions
+
+
 def run_memory_ablation(
     provider_config: Mapping[str, Any],
     retrieval: RetrievalConfig,
@@ -404,53 +471,14 @@ def run_memory_ablation(
     *,
     searcher: Any | None = None,
 ) -> list[dict[str, Any]]:
-    rows = read_jsonl(Path(data_dir) / "M.jsonl")
-    predictions: list[dict[str, Any]] = []
+    groups = defaultdict(list)
+    for row in read_jsonl(Path(data_dir) / "M.jsonl"):
+        groups[row["conversation_id"]].append(row)
+    runtime = _runtime_config(provider_config, retrieval)
+    predictions = []
     for mode in MEMORY_MODES:
-        states: dict[str, AgentState] = {}
-        runtime = _runtime_config(provider_config, retrieval)
-        pipeline = ResearchPipeline(runtime, client=client, searcher=searcher)
-        for row in rows:
-            conversation_id = str(row["conversation_id"])
-            state = states.setdefault(conversation_id, AgentState(memory_mode=mode))
-            before = _token_snapshot(client)
-            try:
-                result = pipeline.run(row["query"], state)
-                required = list(
-                    dict.fromkeys(
-                        [
-                            *row["required_entities"],
-                            *row["required_constraints"],
-                            *row["comparison_targets"],
-                            *row["ground_truth_chunk_ids"],
-                        ]
-                    )
-                )
-                predictions.append(
-                    {
-                        "id": row["id"],
-                        "task": "memory",
-                        "mode": mode,
-                        "status": "ok",
-                        "required_items": required,
-                        "retained_items": _retained_memory_items(state.research_memory),
-                        "context_chars": len(
-                            json.dumps(ResearchMemory.from_dict(state.research_memory, mode).context(), ensure_ascii=False)
-                        ),
-                        "trace_status": result.trace.status,
-                        **_token_delta(client, before),
-                    }
-                )
-            except Exception as exc:  # noqa: BLE001 - preserve per-sample failures
-                predictions.append(
-                    _failure(
-                        row,
-                        "memory",
-                        exc,
-                        mode=mode,
-                        **_token_delta(client, before),
-                    )
-                )
+        for rows in groups.values():
+            predictions.extend(run_dialogue(rows, mode, client, searcher, runtime, {}))
     return predictions
 
 
@@ -500,6 +528,7 @@ def run_provider_suites(
 
 def summarize_predictions(predictions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Calculate every metric only from persisted per-sample prediction fields."""
+    predictions = [checked_prediction(row) for row in predictions]
     summary: dict[str, Any] = {}
     for mode in RETRIEVAL_MODES:
         rows = [
@@ -520,16 +549,34 @@ def summarize_predictions(predictions: Sequence[Mapping[str, Any]]) -> dict[str,
         summary["guardrails"] = classification_accuracy(
             boundary_rows, "expected_action", "predicted_action"
         )
-    for mode in ("off", "on"):
+    for mode in reflection.MODES:
         rows = [
-            row
-            for row in predictions
-            if row.get("task") == "reflect" and row.get("mode") == mode
+            r
+            for r in predictions
+            if r.get("task") == "reflect" and r.get("mode") == mode
         ]
         if rows:
-            summary[f"reflect_{mode}"] = classification_accuracy(
-                rows, "expected_refuse", "predicted_refuse"
-            )
+            valid = [r for r in rows if r["status"] == "ok"]
+            summary[f"reflect_{mode}"] = {
+                **classification_accuracy(rows, "expected_action", "predicted_action"),
+                "pipeline_success_all_requested": pipeline_success(rows)[
+                    "success_rate_all_requested"
+                ],
+                "valid_actions": dict(Counter(r["predicted_action"] for r in valid)),
+                "strategies": dict(
+                    Counter(r.get("evidence_strategy", "unknown") for r in rows)
+                ),
+                "retrieval_attempts": sum(
+                    r["retrieval_attempts"]
+                    for r in rows
+                    if type(r.get("retrieval_attempts")) is int
+                    and r["retrieval_attempts"] > 0
+                ),
+                "retried": sum(r.get("retrieval_attempts", 0) > 1 for r in valid),
+                "first_pass_removed": sum(
+                    bool(r.get("removed_chunk_ids")) for r in valid
+                ),
+            }
     e2e_rows = [row for row in predictions if row.get("task") == "e2e"]
     if e2e_rows:
         summary["citations"] = citation_metrics(e2e_rows)
@@ -538,7 +585,20 @@ def summarize_predictions(predictions: Sequence[Mapping[str, Any]]) -> dict[str,
     if memory_rows:
         summary["memory"] = memory_consistency(memory_rows)
         summary["token_overhead"] = token_overhead(memory_rows)
+    for metrics in summary.values():
+        if "accuracy" in metrics and "accuracy_all_requested" not in metrics:
+            metrics["accuracy_all_requested"] = (
+                (metrics["accuracy"] or 0) * metrics["evaluated"] / metrics["requested"]
+            )
     summary["prediction_statuses"] = status_counts(predictions)
+    for task in ("reflect", "memory", "e2e"):
+        strategies = Counter(
+            r.get("evidence_strategy", "unknown")
+            for r in predictions
+            if r["task"] == task
+        )
+        if strategies:
+            summary.setdefault("evidence_strategies", {})[task] = dict(strategies)
     return summary
 
 
@@ -581,9 +641,7 @@ def write_results(
                 (experiment, metric, value)
                 for metric, value in _flatten_scalars(values)
             )
-    with (output_dir / "summary.csv").open(
-        "w", encoding="utf-8", newline=""
-    ) as handle:
+    with (output_dir / "summary.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["experiment", "metric", "value"])
         writer.writerows(scalar_rows)
@@ -607,6 +665,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         description="Evaluate the research-paper agent on corpus-grounded JSONL data"
     )
     parser.add_argument("--corpus-dir", type=Path, default=Path("corpus"))
+    parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--data-dir", type=Path, default=Path("eval/data"))
     parser.add_argument("--output-dir", type=Path, default=Path("eval/results/latest"))
     parser.add_argument("--device", default="cpu")
@@ -624,29 +683,33 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     retrieval = RetrievalConfig(
-        corpus_dir=args.corpus_dir, device=args.device, random_seed=args.seed
+        corpus_dir=args.corpus_dir,
+        cache_dir=args.cache_dir,
+        device=args.device,
+        random_seed=args.seed,
     )
-    if args.build_datasets or any(
-        not (args.data_dir / f"{name}.jsonl").exists() for name in DATASET_NAMES
-    ):
+    if args.build_datasets:
         dataset_stats = build_all_datasets(
             retrieval.chunks_path, args.data_dir, args.seed
         )
     else:
         dataset_stats = validate_datasets(args.data_dir, retrieval.chunks_path)
-    provider_config = load_config()
-    if args.model:
+    uses_provider = args.suite in {"provider", "all"}
+    provider_config = load_config() if uses_provider else {}
+    if uses_provider and args.model:
         provider_config["model"] = args.model.replace(":", "/", 1)
 
     predictions: list[dict[str, Any]] = []
+    if uses_provider and not has_api_key(provider_config):
+        provider = detect_provider(provider_config["model"])
+        raise EvaluationConfigurationError(
+            f"provider suite requires credentials for {provider}"
+        )
+    if args.suite != "datasets":
+        require_index(retrieval)
     if args.suite in {"retrieval", "all"}:
         predictions.extend(run_retrieval(retrieval, args.data_dir))
-    if args.suite in {"provider", "all"}:
-        if not has_api_key(provider_config):
-            provider = detect_provider(provider_config["model"])
-            raise EvaluationConfigurationError(
-                f"provider suite requires credentials for {provider}"
-            )
+    if uses_provider:
         predictions.extend(
             run_provider_suites(provider_config, retrieval, args.data_dir)
         )
@@ -661,7 +724,15 @@ def main(argv: list[str] | None = None) -> int:
         "random_seed": args.seed,
         "suite": args.suite,
         "model": provider_config.get("model"),
-        "provider": detect_provider(str(provider_config.get("model", ""))),
+        "provider": detect_provider(provider_config["model"])
+        if uses_provider
+        else None,
+        "dataset_sha256": {
+            name: hashlib.sha256(
+                (args.data_dir / f"{name}.jsonl").read_bytes()
+            ).hexdigest()
+            for name in DATASET_NAMES
+        },
         "python": sys.version,
         "platform": platform.platform(),
         "retrieval_config": retrieval.to_dict(),
@@ -677,8 +748,7 @@ def main(argv: list[str] | None = None) -> int:
             indent=2,
         )
     )
-    failures = status_counts(predictions)["failed"]
-    return 1 if failures else 0
+    return int(any(row["status"] != "ok" for row in predictions))
 
 
 def cli(argv: list[str] | None = None) -> int:

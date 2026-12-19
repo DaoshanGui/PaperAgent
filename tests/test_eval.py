@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -137,6 +138,24 @@ def test_validator_rejects_unknown_chunks_and_e2e_drift(tmp_path) -> None:
         validate_datasets(data_dir, chunks_path)
 
 
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"expected_action": "clarify"}, "expected action conflicts"),
+        ({"requires_second_retrieval": True}, "retry and refusal probes overlap"),
+    ],
+)
+def test_reflection_labels_cannot_change_the_denominator(tmp_path, change, error):
+    chunks_path, data_dir, _ = _build(tmp_path)
+    rows = read_jsonl(data_dir / "M.jsonl")
+    next(r for r in rows if r["refusal_reason"] == "insufficient_evidence").update(
+        change
+    )
+    write_jsonl(data_dir / "M.jsonl", rows)
+    with pytest.raises(DatasetValidationError, match=error):
+        validate_datasets(data_dir, chunks_path)
+
+
 def test_read_jsonl_reports_file_and_line_for_invalid_json(tmp_path) -> None:
     path = tmp_path / "broken.jsonl"
     path.write_text("{}\n{broken}\n", encoding="utf-8")
@@ -264,6 +283,11 @@ def test_citation_pipeline_memory_and_token_metrics() -> None:
     tokens = token_overhead(rows)
     assert tokens["on"]["total_token_delta_vs_off"] == 4
     assert tokens["compressed"]["total_token_ratio_vs_off"] == 1.2
+
+    rows.append({"id": "failed", "mode": "on", "status": "failed", "input_tokens": 42})
+    tokens = token_overhead(rows)
+    assert tokens["on"]["recorded_tokens_all_requested"] == 56
+    assert tokens["on"]["total_token_delta_vs_off"] is None
 
 
 class FakeSearcher:
@@ -399,9 +423,37 @@ def test_dataset_only_cli_needs_chunks_but_not_index_or_provider(tmp_path, capsy
     assert json.loads(capsys.readouterr().out)["summary"]["prediction_statuses"] == {
         "ok": 0,
         "failed": 0,
+        "degraded": 0,
         "skipped": 0,
         "unevaluable": 0,
     }
+
+
+def test_offline_cli_requires_existing_data_and_ready_index(
+    tmp_path, monkeypatch, capsys
+):
+    def forbidden():
+        pytest.fail("retrieval should never load credentials")
+
+    monkeypatch.setattr("eval.run_evaluation.load_config", forbidden)
+    corpus, data, output = tmp_path / "corpus", tmp_path / "data", tmp_path / "output"
+    write_chunks(chunks(), corpus / "chunks.jsonl")
+    args = [
+        "--suite",
+        "retrieval",
+        "--corpus-dir",
+        str(corpus),
+        "--data-dir",
+        str(data),
+        "--output-dir",
+        str(output),
+    ]
+    assert cli(args) == 2
+    assert not data.exists()
+    build_all_datasets(corpus / "chunks.jsonl", data)
+    assert cli(args) == 2
+    assert "missing or stale retrieval index" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_provider_cli_stops_cleanly_when_credentials_are_missing(
@@ -437,6 +489,27 @@ def test_provider_cli_stops_cleanly_when_credentials_are_missing(
     assert not output_dir.exists()
 
 
+@pytest.mark.parametrize("damage", ["duplicate", "degraded"])
+def test_citation_audit_stops_before_judging_incomplete_runs(
+    tmp_path, monkeypatch, damage
+):
+    from eval import judge_citations
+
+    rows = [
+        {"id": row["id"], "task": "e2e", "status": "ok", "trace_status": "ok"}
+        for row in read_jsonl(Path("eval/data/E.jsonl"))
+    ]
+    if damage == "duplicate":
+        rows[0] = rows[1]
+    else:
+        rows[0]["trace_status"] = "degraded"
+    write_jsonl(tmp_path / "per_sample.jsonl", rows)
+    monkeypatch.setattr(judge_citations, "load_local_env", lambda: None)
+    monkeypatch.setattr("sys.argv", ["judge_citations", "--output-dir", str(tmp_path)])
+    with pytest.raises(ValueError, match="E2E turn"):
+        judge_citations.main()
+
+
 def test_status_counts_treats_missing_and_unknown_as_failures() -> None:
     rows = [{"status": "ok"}, {"status": "mystery"}, {}, {"status": "skipped"}]
     original = deepcopy(rows)
@@ -444,6 +517,7 @@ def test_status_counts_treats_missing_and_unknown_as_failures() -> None:
     assert status_counts(rows) == {
         "ok": 1,
         "failed": 2,
+        "degraded": 0,
         "skipped": 1,
         "unevaluable": 0,
     }

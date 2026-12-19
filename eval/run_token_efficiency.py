@@ -307,7 +307,8 @@ def summarize_records(records, judgments):
     outputs = sum(c['output_tokens'] for c in calls)
     if len(records) != len(judgments):
         raise ValueError('Every test turn needs a quality judgment')
-    routes = [action_matches(r['expected_action'], r['action']) for r in records]
+    routes = [r['trace_status'] == 'ok' and action_matches(r['expected_action'], r['action'])
+              for r in records]
     return {'turns': len(records), 'input_tokens': inputs, 'output_tokens': outputs,
             'total_tokens': inputs + outputs, 'mean_tokens_per_turn': (inputs + outputs) / len(records),
             'api_calls': len(calls), 'stages': dict(stages),
@@ -368,7 +369,8 @@ def summarize(output, report_path=None):
         for row, record, judgment in zip(rows, records, judgments):
             cases[row['id']][arm] = {key: record[key] for key in ('answer', 'action', 'trace_status', 'calls')}
             cases[row['id']][arm]['judgment'] = judgment
-            cases[row['id']][arm]['passed'] = (action_matches(row['expected_action'], record['action'])
+            cases[row['id']][arm]['passed'] = (record['trace_status'] == 'ok'
+                                               and action_matches(row['expected_action'], record['action'])
                                                and judgment['correct'] and judgment['grounded'])
     before, after = summaries['baseline'], summaries['optimized']
     report = {'manifest': manifest, 'judge': json.loads((output / 'judge-manifest.json').read_text()), 'arms': summaries,
@@ -376,7 +378,8 @@ def summarize(output, report_path=None):
                           'distinct_question_texts': len({row['question'] for row in rows}),
                           'distinct_gold_chunks': len({c for row in rows for c in row['gold_ids']})},
               'total_token_reduction': 1 - after['total_tokens'] / before['total_tokens'],
-              'aggregate_quality_gate_passed': after['correct_and_grounded_turns'] >= before['correct_and_grounded_turns'],
+              'aggregate_quality_gate_passed': (before['trace_ok_turns'] == after['trace_ok_turns'] == len(rows)
+                                                and after['correct_and_grounded_turns'] >= before['correct_and_grounded_turns']),
               'quality_changes': {
                   'improved': [c['id'] for c in cases.values() if not c['baseline']['passed'] and c['optimized']['passed']],
                   'regressed': [c['id'] for c in cases.values() if c['baseline']['passed'] and not c['optimized']['passed']],

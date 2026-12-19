@@ -43,4 +43,6 @@ python nano_claude.py --model deepseek-flash
 
 ## 评测与设计
 
+安装 `requirements-dev.txt` 中的依赖后，运行 `make check` 做离线回归检查。准备好示例语料、索引和模型缓存后，运行 `make baseline` 复核 100 道检索题的逐题排名。两条命令都不调用付费 API。已知缺陷和评分口径见[第一阶段基线](docs/evaluation.md#第一阶段基线)。
+
 50 道验证题上，混合检索加重排序的段落 Recall@5 为 **39.98%**。在固定论文证据的 220 轮问答中，优化后平均每轮 API Token 减少 **33.39%**。见[评测指南与指标说明](docs/evaluation.md)和[会话记忆设计](docs/memory.md)。
