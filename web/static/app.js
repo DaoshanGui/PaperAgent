@@ -395,13 +395,14 @@ function renderPapers() {
   $('paper-list').replaceChildren(...filtered.map((paper) => {
     const card = el('li', 'paper-card');
     const meta = el('div', 'paper-meta');
-    meta.append(el('span', '', paper.format.toUpperCase() || '原文未下载'), el('span', '', paper.indexed ? '已加入检索' : '待更新索引'));
+    const indexState = paper.indexed ? '已加入检索' : paper.has_text ? '未加入检索' : '缺少正文';
+    meta.append(el('span', '', paper.format.toUpperCase() || '原文未下载'), el('span', '', indexState));
     const open = el('button', 'secondary', paper.has_original ? '阅读原文 ↗' : '查看来源 ↗');
     open.onclick = action(() => openPaper(paper));
     card.append(meta, el('h3', '', paper.title), el('p', '', [paper.venue, paper.published].filter(Boolean).join(' · ') || '本地文档'), open);
     return card;
   }));
-  if (!filtered.length) $('paper-list').append(el('li', 'empty', search ? '没有匹配的论文。' : '论文库还是空的。导入第一份文档，或按 README 下载示例论文后使用新的数据目录启动。'));
+  if (!filtered.length) $('paper-list').append(el('li', 'empty', search ? '没有匹配的论文。' : '论文库还是空的。导入第一份文档，或按 README 下载示例论文后点击“更新检索索引”。'));
 }
 async function openReference(ref, paragraph = '', save = false) {
   const paper = papers.find(p => p.id === ref.paper_id);

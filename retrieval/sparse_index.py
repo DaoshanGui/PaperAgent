@@ -61,7 +61,8 @@ def load_bm25_index(*, config: RetrievalConfig | None = None,
 
 
 def search_sparse(query: str, top_k: int = 20, *,
-                  config: RetrievalConfig | None = None) -> list[tuple[str, float]]:
+                  config: RetrievalConfig | None = None,
+                  allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
     query = (query or "").strip()
     if not query:
         return []
@@ -71,6 +72,15 @@ def search_sparse(query: str, top_k: int = 20, *,
     if not tokens:
         return []
     bm25, ids = load_bm25_index(config=config)
-    hits = [(chunk_id, float(score)) for chunk_id, score in zip(ids, bm25.get_scores(tokens)) if float(score) > 0]
+    if allowed_ids is None:
+        scores = bm25.get_scores(tokens)
+    else:
+        # Keep the corpus-wide IDF and length statistics, score only eligible rows.
+        rows = [i for i, cid in enumerate(ids) if cid in allowed_ids]
+        if not rows:
+            return []
+        scores = bm25.get_batch_scores(tokens, rows)
+        ids = [ids[i] for i in rows]
+    hits = [(cid, float(score)) for cid, score in zip(ids, scores, strict=True) if float(score) > 0]
     hits.sort(key=lambda hit: (-hit[1], hit[0]))
     return hits[:top_k]

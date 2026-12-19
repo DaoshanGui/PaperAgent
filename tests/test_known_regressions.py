@@ -1,20 +1,12 @@
 """Reproducible open defects. Remove the corresponding strict marker with each fix."""
 
-import json
-
 import pytest
 
 from pipeline.citations import CITATION_PATTERN
 from pipeline.memory import ResearchMemory
 from pipeline.profile import parse_profile_turn
-from retrieval.chunking import build_chunks_from_source, load_chunks, write_chunks
-from retrieval.config import RetrievalConfig
-from retrieval.hybrid_search import HybridSearcher
-from tests.support import EVIDENCE
 from tests.test_memory_schema import generated, update
-from web.library import Library
 from web.presentation import session_metrics
-from web.store import Store
 
 
 class KnownDefect(AssertionError):
@@ -23,93 +15,6 @@ class KnownDefect(AssertionError):
 
 def pending(reason):
     return pytest.mark.xfail(strict=True, raises=KnownDefect, reason=reason)
-
-
-@pytest.fixture
-def library(tmp_path, monkeypatch):
-    config = RetrievalConfig(corpus_dir=tmp_path / "corpus")
-    config.corpus_dir.mkdir()
-    store = Store(tmp_path / "workspace")
-    # Run real chunking and publication without loading an embedding model.
-    monkeypatch.setattr(
-        "web.library.build_indexes",
-        lambda config, *, source: build_chunks_from_source(source, config),
-    )
-    return Library(store, tmp_path / "workspace", config)
-
-
-def upload(library, name, text):
-    path = library.root / name
-    path.write_text(text)
-    return library.import_file(path, name)["paper_id"]
-
-
-def seed_metadata(library):
-    library.config.papers_meta_path.write_text(
-        json.dumps({"paper_id": "demo", "title": "Demo"})
-    )
-    library.bootstrap()
-
-
-@pending("Metadata-only examples block indexing a real upload")
-def test_new_workspace_can_index_a_valid_upload(library):
-    seed_metadata(library)
-    paper = upload(
-        library, "paper.txt", "A method with supporting experimental evidence. " * 3
-    )
-    try:
-        library.rebuild()
-    except ValueError as exc:
-        if "缺少全文" in str(exc) and "Demo" in str(exc):
-            raise KnownDefect(str(exc)) from exc
-        raise
-    assert paper in {c["paper_id"] for c in load_chunks(library.config.chunks_path)}
-
-
-@pending("Downloaded example text is not synchronized on restart")
-def test_example_downloaded_after_first_start_becomes_available(library):
-    seed_metadata(library)
-    path = library.config.corpus_dir / "papers" / "text" / "demo.txt"
-    path.parent.mkdir(parents=True)
-    path.write_text("A newly downloaded paper with sufficient text to be indexed.")
-    restarted = Library(library.store, library.root, library.base_config)
-    restarted.bootstrap()
-    if (
-        not any(p["id"] == "demo" for p in restarted.papers())
-        or not restarted.paper("demo")["text"]
-    ):
-        raise KnownDefect("Downloaded example remains unavailable")
-
-
-@pending("Papers without chunks are shown as indexed")
-def test_indexed_flag_tracks_real_chunk_coverage(library):
-    library.bootstrap()
-    valid = upload(
-        library, "paper.txt", "A valid paper with enough text for a complete chunk."
-    )
-    short = upload(library, "short.txt", "Too short")
-    library.rebuild()
-    assert {c["paper_id"] for c in load_chunks(library.config.chunks_path)} == {valid}
-    if library.paper(short)["indexed"]:
-        raise KnownDefect("No chunks were published for the short document")
-
-
-@pending("Filtering after a global top 20 loses the only eligible paper")
-def test_paper_scope_includes_the_best_eligible_hit(tmp_path, monkeypatch):
-    config = RetrievalConfig(corpus_dir=tmp_path)
-    chunks = [{**EVIDENCE, "chunk_id": f"c{i}", "paper_id": f"p{i}"} for i in range(21)]
-    write_chunks(chunks, config.chunks_path)
-
-    def search(query, top_k, **kwargs):
-        return [(c["chunk_id"], 21 - i) for i, c in enumerate(chunks[:top_k])]
-
-    monkeypatch.setattr("retrieval.hybrid_search.search_dense", search)
-    results = HybridSearcher(config).candidates(
-        "paper", mode="dense", filters={"paper_ids": ["p20"]}
-    )
-    if not results:
-        raise KnownDefect("Only eligible chunk is 21st in the global ranking")
-    assert [item["chunk_id"] for item in results] == ["c20"]
 
 
 @pending("Memory loses audited citations with spaces around the slash")

@@ -8,7 +8,7 @@ export TOKENIZERS_PARALLELISM = false
 export OMP_NUM_THREADS = 1
 export MKL_NUM_THREADS = 1
 
-.PHONY: check baseline verify-baseline
+.PHONY: check baseline verify-baseline check-scope
 
 check:
 	$(PYTHON) -B -m ruff check --isolated --no-cache --select E9,F63,F7,F82 .
@@ -25,3 +25,6 @@ baseline:
 
 verify-baseline:
 	$(PYTHON) -B -m eval.verify_baseline "$(OUTPUT_DIR)"
+
+check-scope:
+	$(PYTHON) -B -m eval.verify_scope --cache-dir "$(CACHE_DIR)"

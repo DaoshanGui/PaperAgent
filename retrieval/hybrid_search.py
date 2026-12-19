@@ -46,14 +46,19 @@ class HybridSearcher:
             result.append({**introduction[0], 'introduction_chunks': introduction})
         return result
 
-    def _allowed(self, chunk: dict, filters: dict | None) -> bool:
+    def _eligible_ids(self, filters: dict | None) -> set[str] | None:
+        """None means unrestricted. An empty intersection must return no candidates."""
         if not filters:
-            return True
-        paper_ids = filters.get("paper_ids")
-        sections = filters.get("sections")
-        if paper_ids and chunk["paper_id"] not in set(map(str, paper_ids)):
-            return False
-        return not sections or chunk["section"].casefold() in {str(value).casefold() for value in sections}
+            return None
+        papers = set(map(str, filters.get("paper_ids") or []))
+        sections = {str(section).casefold() for section in filters.get("sections") or []}
+        if not papers and not sections:
+            return None
+        return {
+            cid for cid, chunk in self.chunks.items()
+            if (not papers or chunk["paper_id"] in papers)
+            and (not sections or chunk["section"].casefold() in sections)
+        }
 
     def candidates(self, query: str, *, mode: str = "hybrid",
                    filters: dict | None = None, sparse_query: str | None = None) -> list[dict]:
@@ -62,11 +67,15 @@ class HybridSearcher:
             return []
         if mode not in {"dense", "hybrid"}:
             raise ValueError("candidate mode must be 'dense' or 'hybrid'")
-        dense_hits = search_dense(query, self.config.dense_top_k, config=self.config)
         if sparse_query is not None and (not isinstance(sparse_query, str) or not sparse_query.strip()):
             raise ValueError("sparse_query must be a non-empty string")
+        allowed = self._eligible_ids(filters)
+        if allowed is not None and not allowed:
+            return []
+        scope = {"allowed_ids": allowed} if allowed is not None else {}
+        dense_hits = search_dense(query, self.config.dense_top_k, config=self.config, **scope)
         sparse_hits = search_sparse(sparse_query if sparse_query is not None else query,
-                                    self.config.sparse_top_k, config=self.config) if mode == "hybrid" else []
+                                    self.config.sparse_top_k, config=self.config, **scope) if mode == "hybrid" else []
         dense_scores = dict(dense_hits)
         sparse_scores = dict(sparse_hits)
         if mode == "dense":
@@ -80,7 +89,7 @@ class HybridSearcher:
         seen: set[str] = set()
         for chunk_id, fused_score in fused:
             chunk = self.chunks.get(chunk_id)
-            if chunk is None or chunk_id in seen or not self._allowed(chunk, filters):
+            if chunk is None or chunk_id in seen or (allowed is not None and chunk_id not in allowed):
                 continue
             seen.add(chunk_id)
             results.append({

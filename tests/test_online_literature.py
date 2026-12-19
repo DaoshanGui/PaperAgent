@@ -174,7 +174,7 @@ def test_downloader_rejects_non_pdf_and_offsite_redirects(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize('failure', [None, 'download', 'index'])
-def test_web_search_and_import_preserve_originals_and_report_partial_failures(tmp_path, failure):
+def test_web_search_and_import_preserve_originals_and_report_partial_failures(tmp_path, failure, offline_indexes):
     cfg = {'model': 'deepseek-flash', 'retrieval': {'corpus_dir': str(tmp_path / 'corpus')}}
     def factory(config):
         return ResearchPipeline(config, client=model(importing=True), searcher=FakeSearcher())
@@ -191,9 +191,7 @@ def test_web_search_and_import_preserve_originals_and_report_partial_failures(tm
     def build():
         if failure == 'index':
             raise ValueError('synthetic index failure')
-        with workspace.store.connect() as db:
-            db.execute('UPDATE papers SET indexed=1')
-        return {'paper_count': len(workspace.library.papers())}
+        return workspace.library.rebuild()
     workspace.index_builder = build
     with TestClient(app, headers=WEB_HEADERS) as client:
         sid = client.post('/api/sessions').json()['id']
@@ -215,3 +213,29 @@ def test_web_search_and_import_preserve_originals_and_report_partial_failures(tm
             assert '未重复下载' in report['message']
             assert len(workspace.literature.downloads) == 2
         assert not list(workspace.root.glob('paperagent-download-*'))
+
+
+def test_import_report_does_not_claim_an_unindexed_paper_is_searchable(tmp_path, offline_indexes):
+    cfg = {"model": "fixture", "retrieval": {"corpus_dir": str(tmp_path / "corpus")}}
+    app = create_app(cfg, tmp_path / "workspace")
+    workspace = app.state.workspace
+    workspace.literature = Literature()
+    download = workspace.literature.download
+
+    def with_tiny_paper(identifier, path):
+        if identifier == paper(2)["arxiv_id"]:
+            with pymupdf.open() as pdf:
+                pdf.new_page().insert_text((40, 40), "Short.")
+                pdf.save(path)
+        else:
+            download(identifier, path)
+
+    workspace.literature.download = with_tiny_paper
+    with TestClient(app, headers=WEB_HEADERS) as client:
+        report = workspace.import_papers([paper(1), paper(2)])
+        assert report["status"] == "error"
+        assert "未加入检索" in report["message"]
+        assert "新导入论文可以用于后续问答" not in report["message"]
+        assert client.get("/api/status").json()["paper_count"] == 1
+        assert workspace.library.paper(paper(1)["paper_id"])["indexed"]
+        assert not workspace.library.paper(paper(2)["paper_id"])["indexed"]

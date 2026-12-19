@@ -11,10 +11,15 @@ from retrieval.dense_index import build_dense_index
 from retrieval.manifest import (
     build_manifest,
     corpus_fingerprint,
+    index_digests,
     index_status,
     write_manifest,
 )
 from retrieval.sparse_index import build_bm25_index
+
+
+class NoUsableTextError(ValueError):
+    """All documents were empty or excluded by the chunking rules."""
 
 
 def _portable_source(path: Path) -> str:
@@ -37,7 +42,7 @@ def build_indexes(config: RetrievalConfig, *, source: Path | None = None,
         load_report = {"documents": len({chunk["paper_id"] for chunk in chunks}),
                        "skipped_empty": [], "skipped_duplicates": [], "errors": []}
     if not chunks:
-        raise ValueError("no usable paper text was found; inspect the corpus load report")
+        raise NoUsableTextError("no usable paper text was found; inspect the corpus load report")
 
     fingerprint = corpus_fingerprint(chunks)
     current = index_status(config)
@@ -51,6 +56,7 @@ def build_indexes(config: RetrievalConfig, *, source: Path | None = None,
     manifest = build_manifest(chunks, config)
     manifest["dense"] = dense
     manifest["sparse"] = sparse
+    manifest["index_sha256"] = index_digests(config)
     manifest["source"] = _portable_source(source or config.papers_meta_path)
     write_manifest(manifest, config.manifest_path)
     return {"rebuilt": True, "load_report": load_report, **manifest}

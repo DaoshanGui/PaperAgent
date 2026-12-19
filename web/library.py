@@ -9,16 +9,42 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
-from corpus.indexing import build_indexes
+from corpus.indexing import NoUsableTextError, build_indexes
 from corpus.pdf_text import _order_page_text, extract_text_from_pdf
-from retrieval.chunking import load_chunks
 from retrieval.config import RetrievalConfig
 from retrieval.corpus import load_local_corpus
 from retrieval.literature import arxiv_id
+from retrieval.manifest import index_status
+from web.library_sources import sync_sources
 from web.presentation import public_url
 from web.store import dumps
 
-UPLOAD_SUFFIXES = {".pdf", ".md", ".txt"}
+
+def _snapshot_rows(db):
+    return db.execute("SELECT id, metadata, text FROM papers ORDER BY rowid").fetchall()
+
+
+def _index_report(rows, covered, chunk_count):
+    skipped = [
+        {
+            "paper_id": row["id"],
+            "title": json.loads(row["metadata"]).get("title") or row["id"],
+            "reason": "no_chunks" if row["text"].strip() else "missing_text",
+        }
+        for row in rows if row["id"] not in covered
+    ]
+    message = f"索引更新完成，现可检索 {len(covered)} 篇文档。"
+    if skipped:
+        examples = "、".join(f"《{p['title']}》" for p in skipped[:3])
+        count = f"等 {len(skipped)} 篇" if len(skipped) > 3 else ""
+        message += f"{examples}{count}未加入检索，请检查正文是否缺失、重复或过短。"
+    return {
+        "message": message,
+        "paper_count": len(covered),
+        "chunk_count": chunk_count,
+        "skipped_count": len(skipped),
+        "skipped_papers": skipped,
+    }
 
 
 class Library:
@@ -32,41 +58,20 @@ class Library:
         active = self.store.setting("active_index")
         return replace(self.base_config, corpus_dir=Path(active)) if active else self.base_config
 
+    @staticmethod
+    def _set_coverage(db, paper_ids):
+        rows = db.execute("SELECT id, indexed FROM papers").fetchall()
+        db.executemany("UPDATE papers SET indexed=? WHERE id=?", (
+            (int(row["id"] in paper_ids), row["id"])
+            for row in rows if bool(row["indexed"]) != (row["id"] in paper_ids)
+        ))
+
     def bootstrap(self):
-        """Register the existing CLI corpus once, keeping its identifiers and sources."""
-        if self.store.setting("library_initialized"):
-            return
-        cfg = self.base_config
-        indexed = {c["paper_id"] for c in load_chunks(cfg.chunks_path)} if cfg.chunks_path.exists() else set()
-        metadata = [json.loads(line) for line in cfg.papers_meta_path.read_text(encoding="utf-8").splitlines()
-                    if line.strip()] if cfg.papers_meta_path.exists() else []
+        """Reconcile local sources with the actual active index on every startup."""
+        indexed = set(index_status(self.config)["paper_ids"])
         with self.store.connect() as db:
-            for meta in metadata:
-                pid = meta["paper_id"]
-                original = cfg.corpus_dir / "papers" / "pdf" / f"{pid}.pdf"
-                text_file = cfg.corpus_dir / "papers" / "text" / f"{pid}.txt"
-                text = text_file.read_text(encoding="utf-8") if text_file.exists() else ""
-                source = str(meta.get("source", ""))
-                if source and not public_url(source):
-                    candidate = Path(source)
-                    if candidate.is_file() and candidate.suffix.lower() in UPLOAD_SUFFIXES:
-                        original = candidate.resolve()
-                        if not text:
-                            report = load_local_corpus(original)
-                            text = report.documents[0]["text"] if report.documents else ""
-                if not text:
-                    text = str(meta.get("text") or meta.get("abstract") or "")
-                if original.exists():
-                    # Own the bytes so moving a user's source folder doesn't break reading.
-                    name = hashlib.sha256(str(pid).encode()).hexdigest()[:24] + original.suffix.lower()
-                    destination = self.root / "originals" / name
-                    shutil.copyfile(original, destination)
-                    original_value = str(destination)
-                else:
-                    original_value = None
-                db.execute("INSERT INTO papers(id,metadata,original,text,indexed) VALUES (?,?,?,?,?)",
-                           (pid, dumps(meta), original_value, text, int(pid in indexed)))
-            db.execute("INSERT INTO settings VALUES ('library_initialized','1')")
+            sync_sources(db, self.base_config, self.root / "originals", indexed)
+            self._set_coverage(db, indexed)
 
     def papers(self):
         with self.store.connect() as db:
@@ -88,7 +93,8 @@ class Library:
                 "venue": meta.get("venue", ""),
                 "source": public_url(meta.get("source_url") or meta.get("source") or meta.get("pdf_url")),
                 "format": Path(row["original"]).suffix[1:] if row["original"] else "",
-                "has_original": bool(row["original"]), "indexed": bool(row["indexed"])}
+                "has_original": bool(row["original"]), "has_text": bool(row["text"].strip()),
+                "indexed": bool(row["indexed"])}
 
     def find_arxiv(self, identifier):
         identity = re.sub(r'v\d+$', '', arxiv_id(identifier))
@@ -227,31 +233,54 @@ class Library:
                     pages.append(page.number + 1)
             return pages
 
-    def rebuild(self):
-        """Build separately; publish the pointer and indexed flags in one transaction."""
+    def _publish(self, directory, previous, rows, covered):
         with self.store.connect() as db:
-            rows = db.execute("SELECT * FROM papers").fetchall()
+            db.execute("BEGIN IMMEDIATE")
+            active = db.execute("SELECT value FROM settings WHERE key='active_index'").fetchone()
+            if (active[0] if active else None) != previous or _snapshot_rows(db) != rows:
+                raise ValueError("构建期间论文库发生变化，请重新更新索引。")
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('active_index',?)", (str(directory),))
+            self._set_coverage(db, covered)
+
+    def rebuild(self):
+        """Only publish a verified snapshot built from the current library contents."""
+        previous = self.store.setting("active_index")
+        with self.store.connect() as db:
+            # Downloads may have completed while the web application was running.
+            sync_sources(db, self.base_config, self.root / "originals", set())
+            rows = _snapshot_rows(db)
         if not rows:
             raise ValueError("请先导入文档。")
-        missing = [json.loads(r["metadata"]).get("title", r["id"]) for r in rows if not r["text"].strip()]
-        if missing:
-            raise ValueError("以下论文缺少全文，请先下载或重新导入：" + "；".join(missing))
+        documents = [
+            {**json.loads(row["metadata"]), "paper_id": row["id"], "text": row["text"]}
+            for row in rows if row["text"].strip()
+        ]
+        if not documents:
+            raise ValueError("论文库缺少可检索的正文，请先下载或导入文档。")
+
         directory = self.root / "indexes" / uuid4().hex
         directory.mkdir()
+        config = replace(self.base_config, corpus_dir=directory)
         source = directory / "documents.jsonl"
         try:
-            records = [{**json.loads(r["metadata"]), "paper_id": r["id"], "text": r["text"]} for r in rows]
-            source.write_text("\n".join(dumps(r) for r in records), encoding="utf-8")
-            build_indexes(replace(self.base_config, corpus_dir=directory), source=source)
+            source.write_text("\n".join(map(dumps, documents)), encoding="utf-8")
+            try:
+                build_indexes(config, source=source)
+            except NoUsableTextError as exc:
+                raise ValueError("没有生成可检索的段落，请检查正文是否过短或仅包含附录、参考文献。") from exc
             source.unlink()
-            with self.store.connect() as db:
-                db.execute("INSERT OR REPLACE INTO settings VALUES ('active_index',?)", (str(directory),))
-                db.execute("UPDATE papers SET indexed=1")
+            health = index_status(config)
+            covered = set(health["paper_ids"])
+            if not health["ready"] or not covered:
+                raise ValueError("新索引不完整或校验失败，已保留原索引。")
+            if not covered.issubset(doc["paper_id"] for doc in documents):
+                raise ValueError("新索引包含不属于本次构建的论文，已保留原索引。")
+            report = _index_report(rows, covered, health["manifest"]["chunk_count"])
+            self._publish(directory, previous, rows, covered)
         except Exception:
-            shutil.rmtree(directory)
+            shutil.rmtree(directory, ignore_errors=True)
             raise
-        # Old web snapshots are no longer used. The CLI corpus is never modified.
-        for old in directory.parent.iterdir():
-            if old != directory and old.is_dir():
-                shutil.rmtree(old)
-        return {"message": f"索引更新完成，现可检索 {len(rows)} 篇文档。", "paper_count": len(rows)}
+        # Cleanup cannot roll back the pointer once the transaction has committed.
+        if previous and Path(previous).parent == directory.parent:
+            shutil.rmtree(previous, ignore_errors=True)
+        return report

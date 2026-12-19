@@ -51,6 +51,8 @@ def load_manifest(path: Path, expected_version: int | None = None) -> dict:
     if not path.exists():
         raise IndexVersionError(f"index manifest not found: {path}")
     manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise IndexVersionError("index manifest must be an object")
     if expected_version is not None and manifest.get("index_version") != expected_version:
         raise IndexVersionError(
             f"index version {manifest.get('index_version')!r} is incompatible with {expected_version}"
@@ -74,6 +76,36 @@ def validate_dense_config(manifest: dict, config: RetrievalConfig) -> None:
         raise IndexVersionError("embedding model revision changed; rebuild the index")
 
 
+def index_digests(config: RetrievalConfig) -> dict[str, str]:
+    """Bind both ranking files and the vector ID table to the published manifest."""
+    result = {}
+    for path in (config.dense_index_path, config.dense_ids_path, config.sparse_index_path):
+        with path.open("rb") as handle:
+            result[path.name] = hashlib.file_digest(handle, "sha256").hexdigest()
+    return result
+
+
+def _coverage(config: RetrievalConfig, manifest: dict, chunks: list[dict]) -> list[str]:
+    """Return paper IDs only when the chunk catalogue agrees with the built index."""
+    ids = [c["chunk_id"] for c in chunks]
+    papers = {c["paper_id"] for c in chunks}
+    if not ids or len(set(ids)) != len(ids):
+        raise ValueError("empty or duplicate chunk IDs in index")
+    if not all(isinstance(item, str) and item for item in [*ids, *papers]):
+        raise ValueError("invalid paper or chunk ID in index")
+    if manifest.get("paper_count") != len(papers) or manifest.get("chunk_count") != len(ids):
+        raise ValueError("index counts do not match actual coverage")
+    for channel, count in (("dense", "vectors"), ("sparse", "documents")):
+        if channel in manifest and manifest[channel][count] != len(ids):
+            raise ValueError(f"{channel} index count does not match chunks")
+    if json.loads(config.dense_ids_path.read_text(encoding="utf-8")) != ids:
+        raise ValueError("vector IDs do not match the chunk catalogue")
+    # Older v2 indexes predate artifact checksums. Keep them readable.
+    if "index_sha256" in manifest and manifest["index_sha256"] != index_digests(config):
+        raise ValueError("index files do not match the published snapshot")
+    return sorted(papers)
+
+
 def index_status(config: RetrievalConfig) -> dict:
     required = {
         "chunks": config.chunks_path,
@@ -82,7 +114,7 @@ def index_status(config: RetrievalConfig) -> dict:
         "sparse": config.sparse_index_path,
         "manifest": config.manifest_path,
     }
-    present = {name: path.exists() for name, path in required.items()}
+    present = {name: path.is_file() and path.stat().st_size > 0 for name, path in required.items()}
     manifest: dict = {}
     error = None
     if present["manifest"]:
@@ -91,12 +123,17 @@ def index_status(config: RetrievalConfig) -> dict:
             validate_dense_config(manifest, config)
         except (OSError, ValueError, IndexVersionError) as exc:
             error = str(exc)
+    paper_ids = []
     stale = True
     if all(present.values()) and not error:
         try:
             from retrieval.chunking import load_chunks
-            stale = corpus_fingerprint(load_chunks(config.chunks_path)) != manifest.get("corpus_fingerprint")
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            chunks = load_chunks(config.chunks_path)
+            if corpus_fingerprint(chunks) == manifest.get("corpus_fingerprint"):
+                paper_ids = _coverage(config, manifest, chunks)
+                stale = False
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             error = str(exc)
     return {"ready": all(present.values()) and not stale and not error,
-            "stale": stale, "files": present, "manifest": manifest, "error": error}
+            "stale": stale, "files": present, "manifest": manifest, "error": error,
+            "paper_ids": paper_ids}

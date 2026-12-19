@@ -166,7 +166,7 @@ def test_web_pending_answer_is_visible_before_job_finishes_and_failure_closes_st
 
 
 @pytest.mark.parametrize('index_failure', [False, True])
-def test_online_acknowledgement_precedes_search_and_counts_follow_actual_import(tmp_path, index_failure):
+def test_online_acknowledgement_precedes_search_and_counts_follow_actual_import(tmp_path, index_failure, offline_indexes):
     config = {'model': 'deepseek-flash', 'retrieval': {'corpus_dir': str(tmp_path / 'corpus')}}
     started, release = threading.Event(), threading.Event()
     observations = []
@@ -196,6 +196,7 @@ def test_online_acknowledgement_precedes_search_and_counts_follow_actual_import(
         assert len(workspace.library.papers()) == 2
         if index_failure:
             raise RuntimeError('synthetic index failure')
+        return workspace.library.rebuild()
     workspace.index_builder = index
     with TestClient(app, headers=WEB_HEADERS) as client:
         sid = client.post('/api/sessions').json()['id']
@@ -218,6 +219,7 @@ def test_online_acknowledgement_precedes_search_and_counts_follow_actual_import(
         assert positions == sorted(positions)
         assert any('索引更新失败' in step for step in steps) is index_failure
         assert any('检索索引已更新' in step for step in steps) is not index_failure
+        assert all(p["indexed"] == (not index_failure) for p in workspace.library.papers())
         assert '导入结果' in final['result']['answer_html']
         assert '登录' not in ''.join(steps)
         assert len(workspace.literature.downloads) == 2

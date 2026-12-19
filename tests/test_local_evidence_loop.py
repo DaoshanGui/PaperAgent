@@ -37,7 +37,8 @@ class FixtureSearcher(HybridSearcher):
     """Rank the tiny synthetic passages locally, independently of model downloads."""
     def search(self, query, top_k, *, sparse_query, filters, mode):
         words = set(re.findall(r"[a-z]+", (sparse_query or query).lower()))
-        rows = [r for r in self.chunks.values() if self._allowed(r, filters)]
+        allowed = self._eligible_ids(filters)
+        rows = [r for cid, r in self.chunks.items() if allowed is None or cid in allowed]
         return sorted(rows, key=lambda r: len(words & set(re.findall(r"[a-z]+", r["text"].lower()))),
                       reverse=True)[:top_k]
 
@@ -203,3 +204,35 @@ def test_foreign_or_unread_chunk_cannot_support_answer(tmp_path, monkeypatch):
     assert result.evidence == []
     assert result.reflection["source"] == "evidence_error"
     assert trace.stages[-1].status == "error"
+
+
+@pytest.mark.parametrize("requested,expected", [(["mica"], ["mica"]), (["foreign"], [])])
+def test_tool_paper_filter_can_only_narrow_the_follow_up_scope(tmp_path, monkeypatch, requested, expected):
+    from pipeline.trace import TurnTrace
+
+    _, config = fixture_workspace(tmp_path, "stop")
+    searcher = FixtureSearcher(config)
+    pipeline = ResearchPipeline.with_native_provider({"model": "fixture"}, searcher=searcher)
+    nlu, state = inputs()
+    nlu["comparison_targets"] = ["mica", "foil"]
+    calls = []
+
+    def capture(query, top_k, **kwargs):
+        calls.extend(kwargs["filters"]["paper_ids"])
+        return []
+
+    def stream(**request):
+        if request["messages"][-1]["role"] == "user":
+            args = {"query": "calibration", "filters": {"paper_ids": requested}}
+            yield AssistantTurn("", [{"name": "search_papers", "id": "1", "input": args}], 10, 3)
+        else:
+            yield AssistantTurn(json.dumps({"action": "refuse", "reason": "none",
+                                            "missing_information": "facts", "evidence_ids": []}), [], 10, 3)
+
+    monkeypatch.setattr(searcher, "search", capture)
+    monkeypatch.setattr("pipeline.client.stream", stream)
+    trace = TurnTrace(0, QUESTION)
+    pipeline.evidence_loop.run(nlu, {}, state.citations, trace, pipeline._emit)
+    assert calls == expected
+    tool = next(s for s in trace.stages if s.stage == "EvidenceTool")
+    assert tool.status == ("ok" if expected else "error")

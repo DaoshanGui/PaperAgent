@@ -89,7 +89,11 @@ class LocalEvidenceLoop:
                         validate_tool_input(SEARCH_SCHEMA, args)
                         filters = dict(args.get("filters", {}))
                         if scope:
-                            filters["paper_ids"] = sorted(scope)
+                            requested = filters.get("paper_ids") or scope
+                            selected = scope.intersection(requested)
+                            if not selected:
+                                raise ValueError("requested paper IDs are outside the current scope")
+                            filters["paper_ids"] = sorted(selected)
                         final_query = args["query"]
                         translation = args.get("sparse_query_en")
                         if final_query == query and not translation:

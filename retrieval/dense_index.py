@@ -86,7 +86,7 @@ def load_dense_index(*, config: RetrievalConfig | None = None,
 
 
 def search_dense(query: str, top_k: int = 20, *, config: RetrievalConfig | None = None,
-                 embedder=embed_texts) -> list[tuple[str, float]]:
+                 embedder=embed_texts, allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
     cfg = config or RetrievalConfig()
     query = (query or "").strip()
     if not query:
@@ -94,11 +94,21 @@ def search_dense(query: str, top_k: int = 20, *, config: RetrievalConfig | None 
     if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
         raise ValueError("top_k must be a positive integer")
     index, ids = load_dense_index(config=cfg)
+    params = None
+    if allowed_ids is not None:
+        # FAISS stores row numbers. Resolve them from this index's own ID table.
+        rows = np.asarray([i for i, cid in enumerate(ids) if cid in allowed_ids], dtype="int64")
+        if not len(rows):
+            return []
+        params = faiss.SearchParameters()
+        selector = faiss.IDSelectorBatch(rows)
+        params.sel = selector
+        top_k = min(top_k, len(rows))
     vector = embedder(
         [query], batch_size=cfg.batch_size, model_name=cfg.dense_model,
         device=cfg.device, cache_dir=cfg.cache_dir, random_seed=cfg.random_seed,
         show_progress=False,
     )
-    scores, indices = index.search(np.asarray(vector, dtype="float32"), min(top_k, len(ids)))
+    scores, indices = index.search(np.asarray(vector, dtype="float32"), min(top_k, len(ids)), params=params)
     hits = [(ids[index_value], float(score)) for score, index_value in zip(scores[0], indices[0]) if index_value >= 0]
     return sorted(hits, key=lambda hit: (-hit[1], hit[0]))

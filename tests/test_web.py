@@ -152,7 +152,9 @@ def test_pdf_original_and_exact_page_locations(client):
     assert response.headers["content-type"] == "application/pdf"
 
 
-def test_rebuild_failure_does_not_publish_and_success_switches(client, monkeypatch):
+def test_rebuild_failure_does_not_publish_and_success_switches(client, monkeypatch, offline_indexes):
+    from corpus.indexing import build_indexes
+
     upload(client)
     library = client.app.state.workspace.library
     previous = library.config.corpus_dir
@@ -171,6 +173,7 @@ def test_rebuild_failure_does_not_publish_and_success_switches(client, monkeypat
 
     def build(config, *, source):
         captured.extend(json.loads(line) for line in source.read_text().splitlines())
+        return build_indexes(config, source=source)
 
     monkeypatch.setattr("web.library.build_indexes", build)
     completed = wait_job(client, client.post("/api/library/index").json())
@@ -383,3 +386,30 @@ def test_paper_notes_keep_original_range_through_restart_and_index_change(setup)
         assert client.delete(f"/api/papers/other/notes/{nid}").status_code == 404
         assert client.delete(f"{path}/{nid}").status_code == 200
         assert client.get(path).json() == []
+
+
+def test_fresh_workspace_with_only_shipped_metadata_then_a_live_download(setup, offline_indexes):
+    config, root = setup
+    corpus = Path(config["retrieval"]["corpus_dir"])
+    corpus.mkdir()
+    shipped = Path(__file__).resolve().parents[1] / "corpus"
+    for filename in ("index_manifest.json", "papers_meta.jsonl"):
+        (corpus / filename).write_bytes((shipped / filename).read_bytes())
+    with TestClient(create_app(config, root, pipeline_factory=factory), headers=HEADERS) as client:
+        assert client.get("/api/papers").json() == []
+        initial = client.get("/api/status").json()
+        assert initial["paper_count"] == 0 and initial["corpus_status"] == "missing"
+        assert upload(client)["status"] == "completed"
+        job = wait_job(client, client.post("/api/library/index").json())
+        assert job["status"] == "completed" and job["result"]["paper_count"] == 1
+
+        pid = json.loads((corpus / "papers_meta.jsonl").read_text().splitlines()[0])["paper_id"]
+        text_dir = corpus / "papers" / "text"
+        text_dir.mkdir(parents=True)
+        (text_dir / (pid + ".txt")).write_text("A public paper downloaded after startup. " * 4)
+        job = wait_job(client, client.post("/api/library/index").json())
+        assert job["status"] == "completed" and job["result"]["paper_count"] == 2
+        assert client.get("/api/status").json()["paper_count"] == 2
+        papers = client.get("/api/papers").json()
+        assert len(papers) == 2 and all(p["indexed"] and p["has_text"] for p in papers)
+        assert all("text" not in p for p in papers)

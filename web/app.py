@@ -25,7 +25,8 @@ from retrieval.config import RetrievalConfig
 from retrieval.literature import ArxivSearch
 from web.notes import notes_router
 from web.profile import profile_router
-from web.library import UPLOAD_SUFFIXES, Library
+from web.library import Library
+from web.library_sources import UPLOAD_SUFFIXES
 from web.presentation import answer_html, public_url, readable_trace, session_metrics
 from web.store import Store, dumps
 from web.streaming import LiveJob, job_events
@@ -84,7 +85,7 @@ class Workspace:
             if on_event is not None:
                 on_event({"type": "progress", "message": message})
 
-        reports, need_index, failed = [], False, False
+        reports, pending_index, failed = [], {}, False
         added = 0
         for number, paper in enumerate(papers, 1):
             if paper.get("origin") != "web":
@@ -93,7 +94,8 @@ class Workspace:
                 continue
             existing = self.library.find_arxiv(paper["arxiv_id"])
             if existing and existing["original"]:
-                need_index |= not existing["indexed"]
+                if not existing["indexed"]:
+                    pending_index[existing["id"]] = paper["title"]
                 reports.append(f"《{paper['title']}》：已在论文库中，未重复下载。")
                 progress(reports[-1])
                 continue
@@ -106,8 +108,8 @@ class Workspace:
                     metadata = {k: v for k, v in paper.items() if k != "introduction_chunks"}
                     if existing:
                         metadata["paper_id"] = existing["id"]
-                    self.library.import_file(path, paper["title"] + '.pdf', metadata=metadata)
-                need_index = True
+                    saved = self.library.import_file(path, paper["title"] + '.pdf', metadata=metadata)
+                pending_index[saved["paper_id"]] = paper["title"]
                 added += 1
                 progress(f"已加入 {added} 篇论文，已处理 {number}/{len(papers)} 篇")
                 reports.append(f"《{paper['title']}》：原始 PDF 已保存到论文库。")
@@ -116,11 +118,17 @@ class Workspace:
                 failed = True
                 reports.append(f"《{paper['title']}》：下载或导入失败，未完成入库。")
                 progress(reports[-1])
-        if need_index:
+        if pending_index:
             try:
                 progress("正在更新检索索引")
                 self.index_builder()
-                reports.append("检索索引已更新，新导入论文可以用于后续问答。")
+                missing = [title for pid, title in pending_index.items()
+                           if not self.library.paper(pid)["indexed"]]
+                if missing:
+                    failed = True
+                    reports.append("索引已更新，以下论文未加入检索，原文已保留。" + "、".join(missing))
+                else:
+                    reports.append("检索索引已更新，新导入论文可以用于后续问答。")
             except Exception:
                 logger.exception("Index update after online import failed")
                 failed = True
@@ -219,8 +227,13 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     @app.get("/api/status")
     def status():
         health = corpus_payload({"retrieval": asdict(workspace.library.config)})
+        status = health["status"]
+        if status == "stale" and not any(
+            present for key, present in health["index_files"].items() if key != "manifest"
+        ):
+            status = "missing"
         return {"model": config["model"], "api_key_ready": has_api_key(config),
-                "corpus_status": health["status"], "paper_count": health["paper_count"]}
+                "corpus_status": status, "paper_count": health["paper_count"] if health["index_ready"] else 0}
 
     @app.get("/api/sessions")
     def sessions():
