@@ -63,4 +63,6 @@ python nano_claude.py --model deepseek-flash
 
 安装 `requirements-dev.txt` 中的依赖后，运行 `make check` 做离线回归检查。准备好示例语料、索引和模型缓存后，运行 `make baseline` 复核全库排名，运行 `make check-scope` 复核限定论文的排名。运行 `make check-agents OUTPUT_DIR=eval/results/agent-run-01` 对照三种取证策略。运行 `make check-memory` 重放 100 轮和 500 轮合成会话，验证存储增长、历史事实保留和重启恢复。这五条命令都不调用付费 API。详见[评测指南](docs/evaluation.md)。
 
+第七阶段增加了三项独立检查。运行 `make check-performance` 统计索引读取和增量编码，`make check-vectors` 用本机 BGE-M3 对照全量重建，`make check-browser` 验证长 PDF 分页、事件断线恢复、取消、引用与笔记。运行环境、对照口径和任务时限配置见[第七阶段回归](docs/evaluation.md#第七阶段回归)。
+
 50 道验证题上，混合检索加重排序的段落 Recall@5 为 **39.98%**。在固定论文证据的 220 轮问答中，优化后平均每轮 API Token 减少 **33.39%**。见[评测指南与指标说明](docs/evaluation.md)和[会话记忆设计](docs/memory.md)。

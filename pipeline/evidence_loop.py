@@ -3,6 +3,7 @@
 from functools import partial
 
 from agent import AgentState, ToolEnd, ToolStart, run_research
+from domain.execution import checkpoint
 from domain_tools import RETRIEVE_SCHEMA, SEARCH_SCHEMA
 from pipeline.evidence import EvidenceRefinementResult
 from pipeline.planning import ResearchPlan
@@ -82,6 +83,7 @@ class LocalEvidenceLoop:
 
         def execute(name, args):
             nonlocal final_query, calls_ok
+            checkpoint()
             rows = []
             error = None
             radius = None

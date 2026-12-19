@@ -1,4 +1,4 @@
-"""Single-user HTTP API. One worker serializes model calls and index publication."""
+"""Single-user HTTP API. Independent interactive and library workers."""
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
@@ -10,13 +10,14 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent import AgentState
 from config import has_api_key
+from domain.execution import begin_commit, checkpoint
 from domain.models import UserRequest
 from pipeline.context_budget import DEFAULT_TOKENS
 from pipeline.orchestrator import ResearchPipeline
@@ -24,15 +25,17 @@ from pipeline.profile import parse_profile_turn
 from research_cli import corpus_payload
 from retrieval.config import RetrievalConfig
 from retrieval.literature import ArxivSearch
-from web.notes import notes_router
-from web.profile import profile_router
-from web.library import Library
-from web.library_sources import UPLOAD_SUFFIXES
 from web.citation_views import public_citations
 from web.documents import DocumentProcessor
+from web.jobs import Scheduler, Stopped
+from web.library import Library
+from web.library_sources import UPLOAD_SUFFIXES
+from web.notes import notes_router
 from web.presentation import answer_html, readable_trace, session_metrics
+from web.profile import profile_router
+from web.reader import reader_router
 from web.store import Store
-from web.streaming import LiveJob, job_events
+from web.streaming import job_events
 
 logger = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -55,46 +58,32 @@ class Workspace:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paperagent")
         self.live_jobs = {}
         self.store.recover_jobs()
+        self.scheduler = Scheduler(self.store, self.executor, self.live_jobs, config.get("job_timeout_seconds", {}))
 
     def submit(self, kind, payload, session_id=None):
-        job_id = self.store.add_job(kind, payload, session_id)
-        self.live_jobs[job_id] = LiveJob()
-        self.live_jobs[job_id].publish({"type": "progress", "message": "已排队，等待开始处理"})
-        self.executor.submit(self.run, job_id, kind, payload, session_id)
-        return self.store.job(job_id)
-
-    def run(self, job_id, kind, payload, session_id):
-        try:
-            self.store.update_job(job_id, "running")
+        def execute(job_id):
             if kind == "chat":
                 request = UserRequest.from_mapping(payload)
                 with self.library.indexes.reader() as config:
-                    self.chat(job_id, session_id, request, config)
-                return
+                    return self.chat(job_id, session_id, request, config)
             if kind == "import":
-                result = self.library.import_file(Path(payload["path"]), payload["filename"])
-            elif kind == "rollback":
-                result = self.library.rollback()
-            else:
-                result = self.index_builder()
-            self.store.update_job(job_id, "completed", result=result)
-        except Exception as exc:
-            logger.exception("Task %s failed", job_id)
-            message = str(exc) if kind != "chat" and isinstance(exc, ValueError) else "任务执行失败，请查看启动网页服务的终端日志。"
-            self.store.update_job(job_id, "error", error=message)
-        finally:
-            self.live_jobs.pop(job_id).finish()
-            if kind == "import":
-                Path(payload["path"]).unlink(missing_ok=True)
+                return self.library.import_file(Path(payload["path"]), payload["filename"])
+            if kind == "rollback":
+                return self.library.rollback()
+            return self.index_builder()
+
+        return self.scheduler.submit(kind, payload, session_id, execute)
 
     def import_papers(self, papers, *, on_event=None):
         def progress(message):
+            checkpoint()
             if on_event is not None:
                 on_event({"type": "progress", "message": message})
 
         reports, pending_index, failed = [], {}, False
         added = 0
         for number, paper in enumerate(papers, 1):
+            checkpoint()
             if paper.get("origin") != "web":
                 reports.append(f"《{paper['title']}》：已在本地论文库中。")
                 progress(reports[-1])
@@ -120,6 +109,8 @@ class Workspace:
                 added += 1
                 progress(f"已加入 {added} 篇论文，已处理 {number}/{len(papers)} 篇")
                 reports.append(f"《{paper['title']}》：原始 PDF 已保存到论文库。")
+            except Stopped:
+                raise
             except Exception:
                 logger.exception("Could not import arXiv paper %s", paper["arxiv_id"])
                 failed = True
@@ -136,6 +127,8 @@ class Workspace:
                     reports.append("索引已更新，以下论文未加入检索，原文已保留。" + "、".join(missing))
                 else:
                     reports.append("检索索引已更新，新导入论文可以用于后续问答。")
+            except Stopped:
+                raise
             except Exception:
                 logger.exception("Index update after online import failed")
                 failed = True
@@ -152,10 +145,17 @@ class Workspace:
         pipeline = self.pipeline_factory(runtime)
         pipeline.profile_store = self.store
         pipeline.literature = self.literature
-        publish = self.live_jobs[job_id].publish
+        live = self.live_jobs.get(job_id)
+
+        def publish(event):
+            checkpoint()
+            live.publish(event)
+
+        checkpoint()
         pipeline.set_event_handler(publish)
         pipeline.paper_importer = lambda papers: self.import_papers(papers, on_event=publish)
         result = pipeline.run(question, state)
+        checkpoint()
         display_answer = result.answer
         for stage in result.trace.stages:
             if stage.status in {"error", "degraded"}:
@@ -170,6 +170,7 @@ class Workspace:
                   "references": references, "citations": citations,
                   "action": result.action, "trace": readable_trace(result.trace), "usage": result.usage}
         publish({"type": "progress", "message": "正在保存回答和引用"})
+        begin_commit('chat')
         self.store.save_turn(saved, job_id, state, result.trace, public)
 
 
@@ -180,9 +181,11 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     async def lifespan(app):
         yield
         workspace.executor.shutdown(wait=True)
+        workspace.scheduler.background.shutdown(wait=True)
 
     app = FastAPI(title="PaperAgent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.workspace = workspace
+    app.include_router(reader_router(workspace.library.documents))
     app.include_router(notes_router(workspace.library, workspace.store))
     app.include_router(profile_router(workspace, model_ready=pipeline_factory is not None or has_api_key(config)))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
@@ -227,16 +230,18 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         return workspace.store.create_session()
 
     @app.get("/api/sessions/{session_id}")
-    def session(session_id: str):
+    def session(session_id: str, after: str | None = None):
         row = workspace.store.session_header(session_id)
-        turns = workspace.store.jobs(session_id)
+        turns = workspace.store.jobs(session_id, after=after)
         try:
             state = workspace.store.load_session(session_id).state
         except (TypeError, ValueError):
             state = {"memory_recovery": "blocked"}
         context_limit = workspace.config.get("context_budget_tokens", DEFAULT_TOKENS)
-        return {"id": row["id"], "title": row["title"], "turns": turns,
-                "metrics": session_metrics(state, turns, context_limit)}
+        metrics = session_metrics(state, turns, context_limit)
+        if after is not None:
+            metrics["usage"].update(workspace.store.usage_totals(session_id))
+        return {"id": row["id"], "title": row["title"], "turns": turns, "metrics": metrics}
 
     @app.delete("/api/sessions/{session_id}")
     def delete_session(session_id: str):
@@ -266,11 +271,23 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     def job(job_id: str):
         return workspace.store.job(job_id)
 
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel(job_id: str):
+        job = workspace.scheduler.cancel(job_id)
+        if job["status"] in ("queued", "running"):
+            raise HTTPException(409, "任务正在提交结果，无法取消。")
+        return job
+
     @app.get("/api/jobs/{job_id}/events")
-    async def events(job_id: str, request: Request):
+    async def events(job_id: str, request: Request, brief: bool = False):
         job = workspace.store.job(job_id)
-        live = workspace.live_jobs.get(job_id) if job["status"] in {"queued", "running"} else None
-        return StreamingResponse(job_events(request, live, lambda: workspace.store.job(job_id)),
+        live = workspace.scheduler.stream(job_id) if job["status"] in {"queued", "running"} else None
+
+        def final():
+            done = workspace.store.job(job_id)
+            return {"id": job_id, "status": done["status"]} if brief else done
+
+        return StreamingResponse(job_events(request, live, final),
                                  media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
 
     @app.get("/api/library/jobs")
@@ -286,10 +303,6 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         row = workspace.library.paper(paper_id)
         return {"pages": DocumentProcessor.pages(row, layout=True),
                 "document_version": DocumentProcessor.identity(row).document_version}
-
-    @app.get("/api/papers/{paper_id}/pages/{number}.png")
-    def page_image(paper_id: str, number: int):
-        return Response(workspace.library.page_image(paper_id, number), media_type="image/png")
 
     @app.get("/api/papers/{paper_id}/original")
     def original(paper_id: str):

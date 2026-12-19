@@ -4,8 +4,10 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
+from domain.execution import checkpoint
 from pipeline.profile import LABELS, MAX_LENGTH, ProfileInputError
 from web import session_store
 from web.migrations import migrate
@@ -72,6 +74,7 @@ class Store:
         """Apply one user message atomically, or one edit against its displayed revision."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            checkpoint()
             for change in changes:
                 if change.field not in LABELS:
                     raise ValueError("未知的档案字段。")
@@ -161,7 +164,7 @@ class Store:
             )
         return job_id
 
-    def job(self, job_id):
+    def job(self, job_id: str) -> dict[str, Any]:
         with self.connect() as db:
             row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None:
@@ -187,15 +190,39 @@ class Store:
             "error": row["error"],
         }
 
-    def jobs(self, session_id=None):
+    def usage_totals(self, session_id):
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT coalesce(sum(json_extract(result,'$.usage.call_count')),0) AS call_count,
+                       coalesce(sum(json_extract(result,'$.usage.call_count')
+                                   - json_extract(result,'$.usage.reported_calls')),0) AS unreported_calls,
+                       count(*) - count(json_extract(result,'$.usage.call_count')) AS untracked_turns
+                FROM jobs WHERE session_id=? AND status IN ('completed','error')
+            """, (session_id,)).fetchone()
+            return dict(row)
+
+    def jobs(self, session_id=None, *, after=None):
         with self.connect() as db:
             if session_id:
+                cursor = 0
+                if after:
+                    match = db.execute(
+                        "SELECT rowid FROM jobs WHERE session_id=? AND id=?", (session_id, after)
+                    ).fetchone()
+                    if not match:
+                        raise KeyError(after)
+                    cursor = match[0]
                 rows = db.execute(
-                    "SELECT * FROM jobs WHERE session_id=? ORDER BY rowid", (session_id,)
+                    "SELECT * FROM jobs WHERE session_id=? AND rowid>? ORDER BY rowid",
+                    (session_id, cursor),
                 )
             else:
                 rows = db.execute(
-                    "SELECT * FROM jobs WHERE kind!='chat' ORDER BY rowid DESC LIMIT 20"
+                    """SELECT * FROM jobs WHERE kind!='chat' AND (
+                           status IN ('queued','running') OR rowid IN (
+                             SELECT rowid FROM jobs WHERE kind!='chat' ORDER BY rowid DESC LIMIT 20
+                           )
+                       ) ORDER BY rowid DESC"""
                 )
             return [self.public_job(row) for row in rows]
 

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from domain.contracts import CompletionClient, EventSink, RetrievalService
 from domain.errors import InvalidData
+from domain.execution import checkpoint
 from domain.models import Citation, EvidenceChunk, ExecutionStatus, TurnResult, UserRequest
 from pipeline.budget import BudgetedClient, TurnBudget
 from pipeline.citations import bind_answer, render_references
@@ -237,6 +238,7 @@ class ResearchPipeline:
         fallback: T,
         **metadata: Any,
     ) -> T:
+        checkpoint()
         messages = {
             "Guardrails": "正在理解问题范围",
             "NLU": "正在整理问题和上下文",
@@ -250,6 +252,7 @@ class ResearchPipeline:
             with timer:
                 output = operation()
         except Exception as exc:  # noqa: BLE001 - stage boundary must degrade safely
+            checkpoint()
             error = f"{type(exc).__name__}: {exc}"
             trace.record(
                 name,

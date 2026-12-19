@@ -151,6 +151,7 @@ export function readingHints({api, el, locate}) {
   content.addEventListener('scroll', schedule, {passive: true});
   window.addEventListener('resize', schedule);
   return {
+    schedule,
     open(doc, data) { reset(); paper = doc; profile = data; schedule(); },
     close() { reset(); paper = null; },
     refresh(data) {

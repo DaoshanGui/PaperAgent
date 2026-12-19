@@ -90,7 +90,13 @@ def notes_router(library, store):
         row = library.paper(paper_id)
         version = DocumentProcessor.identity(row).document_version if note.citation else ""
         claim = resolve_citation(store, paper_id, version, note)
-        pages = {p["page"]: p["text"] for p in DocumentProcessor.pages(row)}
+        try:
+            pages = {
+                n: DocumentProcessor.pages(row, page_number=n)[0]["text"]
+                for n in {a.page for a in note.anchors}
+            }
+        except KeyError as exc:
+            raise HTTPException(422, "摘录页码无效，请重新选择。") from exc
         for anchor in note.anchors:
             source = pages.get(anchor.page, "")
             if (

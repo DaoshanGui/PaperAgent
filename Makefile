@@ -8,7 +8,7 @@ export TOKENIZERS_PARALLELISM = false
 export OMP_NUM_THREADS = 1
 export MKL_NUM_THREADS = 1
 
-.PHONY: check baseline verify-baseline check-scope check-agents check-memory
+.PHONY: check baseline verify-baseline check-scope check-agents check-memory check-browser check-performance check-vectors
 
 check:
 	$(PYTHON) -B -m ruff check --no-cache .
@@ -36,3 +36,12 @@ check-agents:
 
 check-memory:
 	$(PYTHON) -B -m eval.session_growth
+
+check-browser:
+	$(PYTHON) -B -m tests.browser_fixture
+
+check-performance:
+	$(PYTHON) -B -m eval.index_performance
+
+check-vectors:
+	$(PYTHON) -B -m eval.index_performance --cache-dir "$(CACHE_DIR)"

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from domain.execution import checkpoint
 from pipeline.prompt_context import prompt_json
 from pipeline.usage import estimate_text_tokens
 from providers import AssistantTurn, TextChunk, stream
@@ -63,12 +64,14 @@ class NativeProviderClient:
 
     def metered_stream(self, stage: str, **request):
         """Account for one provider request, including intermediate evidence tool turns."""
+        checkpoint()
         prompt = request["system"] + prompt_json(request["messages"]) + prompt_json(request["tool_schemas"])
         call = {"stage": stage, "model": self.model, "input_tokens": None, "output_tokens": None,
                 "estimated_input_tokens": estimate_text_tokens(prompt), "status": "error"}
         self.usage_calls.append(call)
         completed = None
         for event in (self.transport or stream)(**request):
+            checkpoint()
             if isinstance(event, AssistantTurn):
                 completed = event
                 if event.usage_reported:

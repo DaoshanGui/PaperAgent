@@ -7,7 +7,8 @@ from pathlib import Path
 from sqlite3 import Row
 from typing import Any
 
-from corpus.pdf_text import _order_page_text, extract_text_from_pdf
+from corpus.pdf_text import PDF_LOCK, _order_page_text, extract_text_from_pdf
+from domain.execution import begin_commit, checkpoint
 from domain.models import EvidenceChunk, Paper
 from retrieval.corpus import load_local_corpus
 from retrieval.literature import arxiv_id
@@ -62,6 +63,7 @@ class DocumentProcessor:
 
     @classmethod
     def index_record(cls, row: Row) -> dict[str, Any]:
+        checkpoint()
         meta = json.loads(row["metadata"])
         paper = cls.identity(row)
         if (
@@ -89,7 +91,7 @@ class DocumentProcessor:
         if path.suffix == ".pdf":
             import pymupdf
 
-            with pymupdf.open(path) as document:
+            with PDF_LOCK, pymupdf.open(path) as document:
                 if page_number is not None and not 1 <= page_number <= len(document):
                     raise KeyError(page_number)
                 pages = document if page_number is None else [document[page_number - 1]]
@@ -108,7 +110,7 @@ class DocumentProcessor:
 
         if not row["original"] or Path(row["original"]).suffix != ".pdf":
             raise KeyError(row["id"])
-        with pymupdf.open(row["original"]) as document:
+        with PDF_LOCK, pymupdf.open(row["original"]) as document:
             if not 1 <= number <= len(document):
                 raise KeyError(number)
             return bytes(
@@ -128,6 +130,16 @@ class DocumentStore:
         with self.store.connect() as db:
             rows = db.execute("SELECT * FROM papers ORDER BY rowid DESC").fetchall()
         return [self.public_paper(row) for row in rows]
+
+    def reader_source(self, paper_id: str) -> Row:
+        """Fetch just the original file reference, independent of full extracted text."""
+        with self.store.connect() as db:
+            row: Row | None = db.execute(
+                "SELECT id, original FROM papers WHERE id=?", (paper_id,)
+            ).fetchone()
+        if row is None or not row["original"] or not Path(row["original"]).is_file():
+            raise KeyError(paper_id)
+        return row
 
     def paper(self, paper_id: str) -> Row:
         with self.store.connect() as db:
@@ -176,6 +188,7 @@ class DocumentStore:
     def import_file(
         self, path: Path, filename: str, *, metadata: dict[str, Any] | None = None
     ) -> dict[str, str]:
+        checkpoint()
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         pid = metadata["paper_id"] if metadata else "upload-" + digest[:24]
         with self.store.connect() as db:
@@ -186,6 +199,7 @@ class DocumentStore:
         if exists and exists["original"] and Path(exists["original"]).is_file():
             if document_version(Path(exists["original"]), "") != digest:
                 raise ValueError("同一论文标识对应不同版本的原文，已保留现有文档。")
+            begin_commit("import")
             if metadata:
                 enriched = {
                     **json.loads(exists["metadata"]),
@@ -201,6 +215,7 @@ class DocumentStore:
             return {"paper_id": exists["id"], "message": "这份文档已在论文库中。"}
         title, text = DocumentProcessor.parse(path, filename)
         destination = self.root / "originals" / (pid + path.suffix)
+        begin_commit("import")
         path.replace(destination)
         meta = {
             "paper_id": pid,

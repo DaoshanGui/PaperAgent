@@ -12,7 +12,7 @@ files = ["domain", "retrieval/provenance.py", "pipeline/citations.py",
          "pipeline/dialogue.py", "pipeline/facts.py", "pipeline/context_budget.py",
          "pipeline/budget.py", "pipeline/structured.py", "pipeline/evidence.py",
          "pipeline/grounding.py", "pipeline/planning.py", "pipeline/routing.py",
-         "pipeline/session.py", "web/migrations.py", "web/snapshots.py", "web/session_store.py",
+         "pipeline/session.py", "web/jobs.py", "web/migrations.py", "web/snapshots.py", "web/session_store.py",
          "web/check_sessions.py", "web/documents.py", "web/index_manager.py", "web/citation_views.py"]
 follow_imports = "silent"
 show_error_codes = true

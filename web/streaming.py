@@ -4,22 +4,23 @@ import asyncio
 import json
 from threading import Lock
 from time import monotonic
+from typing import Any
 
 from web.presentation import streaming_answer_html
 
 
 class LiveJob:
-    def __init__(self):
+    def __init__(self) -> None:
         self._lock = Lock()
         self._started = monotonic()
         self._revision = 0
         self._answer = ""
         self._answer_state = "pending"
         self._acknowledgement = ""
-        self._progress = []
+        self._progress: list[dict[str, Any]] = []
         self._finished = False
 
-    def publish(self, event):
+    def publish(self, event: dict[str, Any]) -> None:
         with self._lock:
             kind = event["type"]
             if self._finished or (self._answer_state == "final" and kind in {"answer_start", "answer_delta"}):
@@ -44,7 +45,7 @@ class LiveJob:
                 raise ValueError(f"Unknown live event: {kind}")
             self._revision += 1
 
-    def finish(self):
+    def finish(self) -> None:
         with self._lock:
             if self._answer_state == "draft":
                 self._answer_state = "interrupted"
