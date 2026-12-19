@@ -4,7 +4,9 @@ from functools import partial
 from agent import AgentState, ToolEnd, ToolStart, run_research
 from domain_tools import RETRIEVE_SCHEMA, SEARCH_SCHEMA
 from pipeline.prompt_context import prompt_json
-from pipeline.stages import EvidenceRefinementResult, _reflect_schema, parse_json_object
+from pipeline.evidence import EvidenceRefinementResult
+from pipeline.reflection import _reflect_schema
+from pipeline.structured import parse_json_object
 from pipeline.trace import Timer
 from retrieval.query import english_sparse_query
 from tool_validation import validate_tool_input

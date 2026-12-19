@@ -13,7 +13,7 @@ from pipeline.citations import CITATION_PATTERN
 from pipeline.memory import ResearchMemory
 
 if TYPE_CHECKING:
-    from pipeline.stages import CompletionClient
+    from domain.contracts import CompletionClient
 
 
 @dataclass

@@ -2,7 +2,7 @@
 
 import json
 
-from pipeline.stages import structured_completion
+from pipeline.structured import structured_completion
 from pipeline.prompt_context import prompt_json
 
 
