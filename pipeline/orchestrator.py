@@ -172,7 +172,10 @@ class ResearchPipeline:
         self.nlu = NLUStage(client, planning=self.budget is not None)
         self.refiner = None
         self.evidence_loop = None
+        ranking = self.runtime_config.get("ranking", "hybrid_rerank")
         if self.strategy is EvidenceStrategy.LEGACY:
+            if ranking != "hybrid_rerank":
+                raise ValueError("Custom ranking requires tools or planned evidence collection")
             self.refiner = EvidenceRefiner(
                 RetrieveStage(self.searcher),
                 RerankStage(self.searcher),
@@ -181,7 +184,7 @@ class ResearchPipeline:
                 max_second_retrievals=self.config.max_second_retrievals,
             )
         else:
-            self.evidence_loop = LocalEvidenceLoop(self.searcher, client)
+            self.evidence_loop = LocalEvidenceLoop(self.searcher, client, ranking=ranking)
         self.generate = GenerateStage(client)
         self.memory_stage = MemoryStage(client)
         self.on_event = None

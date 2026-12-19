@@ -59,6 +59,8 @@ python nano_claude.py --model deepseek-flash
 
 默认沿用本地工具取证策略。用 `python -m web --strategy planned` 或 `python nano_claude.py --strategy planned` 可以试用分任务取证。在网页“查看回答过程”或终端 `/trace` 中查看每篇论文获取和核验的段落、未解决的问题以及本轮预算。启动参数仅对当次运行生效。
 
+试用第十阶段重排可运行 `python -m web --ranking evidence_rerank` 或 `python nano_claude.py --ranking evidence_rerank`。这个选项适用于 `tools` 和 `planned`，重排本身不调用付费模型。省略参数沿用原排序。详见[同条件检索对照](docs/evaluation.md#第十阶段检索对照)。
+
 ## 评测与设计
 
 第九阶段增加[原文覆盖、语义支持和独立留出集](docs/evaluation.md#第九阶段证据评测)。`make baseline` 保留 R 的三组旧排名，同时复查同篇原文证据。`python -m eval.holdout validate` 可以离线检查独立题集。付费判定需要显式开启。

@@ -10,6 +10,7 @@ Options:
   -m, --model MODEL    Override model
   --online             Enable arXiv literature search
   --strategy STRATEGY  Choose paper evidence strategy (tools, planned, legacy)
+  --ranking MODE       Choose hybrid_rerank or evidence_rerank (tools and planned)
   --data-dir DIR       Choose the local workspace for your personal profile (default .paperagent)
   --accept-all         Never ask permission (dangerous)
   --verbose            Show thinking + token counts
@@ -670,6 +671,7 @@ def main():
                         help="Non-interactive mode: run prompt and exit")
     parser.add_argument("-m", "--model", help="Override model")
     parser.add_argument("--strategy", choices=("tools", "legacy", "planned"), help="Paper evidence strategy")
+    parser.add_argument("--ranking", choices=("hybrid_rerank", "evidence_rerank"), help="Local passage ranking")
     parser.add_argument("--online", action="store_true", help="Enable arXiv literature search")
     parser.add_argument("--data-dir", type=Path, default=Path(".paperagent"), help="Local PaperAgent workspace")
     parser.add_argument("--accept-all", action="store_true",
@@ -702,6 +704,10 @@ def main():
     config["research_mode"] = not args.coding
     if args.strategy:
         config["evidence_strategy"] = args.strategy
+    if args.ranking:
+        config["ranking"] = args.ranking
+    if config.get("ranking") == "evidence_rerank" and config.get("evidence_strategy") == "legacy":
+        parser.error("evidence_rerank requires tools or planned")
     config["online_enabled"] = args.online
     if args.model:
         config["model"] = args.model.replace(":", "/", 1)

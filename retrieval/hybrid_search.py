@@ -9,7 +9,9 @@ from functools import lru_cache
 from retrieval.chunking import load_chunks
 from retrieval.config import RetrievalConfig
 from retrieval.dense_index import search_dense
+from retrieval.evidence_ranking import EVIDENCE_MODE, cover_comparison, rank_evidence
 from retrieval.fuse import reciprocal_rank_fusion
+from retrieval.query import CJK, TERMS
 from retrieval.rerank import blend_ranks, passage_with_context, rerank
 from retrieval.snapshots import cached, discard
 from retrieval.sparse_index import search_sparse
@@ -71,7 +73,8 @@ class HybridSearcher:
         }
 
     def candidates(self, query: str, *, mode: str = "hybrid",
-                   filters: dict | None = None, sparse_query: str | None = None) -> list[dict]:
+                   filters: dict | None = None, sparse_query: str | None = None,
+                   adapt_channels: bool = False) -> list[dict]:
         query = (query or "").strip()
         if not query:
             return []
@@ -83,9 +86,22 @@ class HybridSearcher:
         if allowed is not None and not allowed:
             return []
         scope = {"allowed_ids": allowed} if allowed is not None else {}
-        dense_hits = search_dense(query, self.config.dense_top_k, config=self.config, **scope)
+        dense_k, sparse_k = self.config.dense_top_k, self.config.sparse_top_k
+        # Use one vector lookup. Retain the extra neighbors only for untranslated
+        # Chinese queries whose closest eligible passages are in Latin script.
+        probe = (adapt_channels and mode == "hybrid" and sparse_query is None and CJK.search(query))
+        shift = sparse_k // 2 if probe else 0
+        dense_hits = search_dense(query, dense_k + shift, config=self.config, **scope)
+        catalogue = self.chunks
+        if shift:
+            sample = [catalogue[cid]["text"] for cid, _ in dense_hits[:min(5, dense_k)]
+                      if cid in catalogue and (allowed is None or cid in allowed)]
+            if sample and all(TERMS.search(text) and not CJK.search(text) for text in sample):
+                sparse_k -= shift
+            else:
+                dense_hits = dense_hits[:dense_k]
         sparse_hits = search_sparse(sparse_query if sparse_query is not None else query,
-                                    self.config.sparse_top_k, config=self.config, **scope) if mode == "hybrid" else []
+                                    sparse_k, config=self.config, **scope) if mode == "hybrid" else []
         dense_scores = dict(dense_hits)
         sparse_scores = dict(sparse_hits)
         if mode == "dense":
@@ -97,7 +113,6 @@ class HybridSearcher:
             )
         results: list[dict] = []
         seen: set[str] = set()
-        catalogue = self.chunks
         for chunk_id, fused_score in fused:
             chunk = catalogue.get(chunk_id)
             if chunk is None or chunk_id in seen or (allowed is not None and chunk_id not in allowed):
@@ -114,7 +129,8 @@ class HybridSearcher:
                 break
         return results
 
-    def rerank_candidates(self, query: str, candidates: list[dict], top_k: int | None = None) -> list[dict]:
+    def rerank_candidates(self, query: str, candidates: list[dict], top_k: int | None = None,
+                          *, evidence: bool = False) -> list[dict]:
         top_k = top_k or self.config.result_top_k
         by_id = {item["chunk_id"]: item for item in candidates}
         if not candidates:
@@ -127,21 +143,30 @@ class HybridSearcher:
             cache_dir=self.config.cache_dir,
         )
         raw_scores = dict(ranked)
-        final = blend_ranks(by_id, raw_scores) if hybrid else ranked
+        if evidence:
+            final = rank_evidence(query, by_id, list(raw_scores))
+        else:
+            final = blend_ranks(by_id, raw_scores) if hybrid else ranked
         return [{**by_id[cid], "rerank_score": raw_scores[cid], "score": score} for cid, score in final[:top_k]]
 
     def search(self, query: str, top_k: int | None = None, *,
                mode: str = "hybrid_rerank", filters: dict | None = None,
                sparse_query: str | None = None) -> list[dict]:
-        if mode not in {"dense", "hybrid", "hybrid_rerank"}:
-            raise ValueError("mode must be dense, hybrid, or hybrid_rerank")
+        if mode not in {"dense", "hybrid", "hybrid_rerank", EVIDENCE_MODE}:
+            raise ValueError("unsupported retrieval mode")
         top_k = top_k or self.config.result_top_k
         if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
             raise ValueError("top_k must be a positive integer")
         candidates = self.candidates(query, mode="dense" if mode == "dense" else "hybrid",
-                                     filters=filters, sparse_query=sparse_query)
+                                     filters=filters, sparse_query=sparse_query,
+                                     **({"adapt_channels": True} if mode == EVIDENCE_MODE else {}))
         if mode == "hybrid_rerank":
             return self.rerank_candidates(sparse_query or query, candidates, top_k)
+        if mode == EVIDENCE_MODE:
+            # Keep the user's original question for semantic scoring. The optional
+            # English rendering is only for BM25, even when using the tool loop.
+            ranked = self.rerank_candidates(query, candidates, len(candidates), evidence=True)
+            return cover_comparison(query, ranked, (filters or {}).get("paper_ids") or [], top_k)
         return candidates[:top_k]
 
     def passages(self, chunk_id: str, context: int = 0) -> list[dict]:

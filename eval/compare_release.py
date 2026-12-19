@@ -158,10 +158,14 @@ def provider_rows(folder, limit):
     return rows
 
 
-def compare_provider(paths):
+def compare_provider(paths, *, ranking=False):
     from eval.compare_agents import summarize
 
     manifests = [json.loads((p / "manifest.json").read_text()) for p in paths]
+    if ranking:
+        arms = [manifest["runtime"].pop("ranking", None) for manifest in manifests]
+        if arms != ["hybrid_rerank", "evidence_rerank"]:
+            raise ValueError("Expected two explicitly ordered ranking runs")
     meta = manifests[0]
     if (
         meta != manifests[1]
@@ -170,7 +174,7 @@ def compare_provider(paths):
         or not 0 < meta["max_requests"] <= 30
     ):
         raise ValueError("Different or invalid provider controls")
-    result = {}
+    result = {"rankings": arms} if ranking else {}
     for name, folder in zip(("before", "after"), paths, strict=True):
         rows = provider_rows(folder, meta["max_requests"])
         keys = (
@@ -195,14 +199,16 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--recordings", type=Path)
     mode.add_argument("--provider", action="store_true")
+    mode.add_argument("--provider-ranking", action="store_true")
     parser.add_argument("--require-identical", action="store_true")
     args = parser.parse_args()
     paths = [args.before, args.after]
     if paths[0].samefile(paths[1]):
         parser.error("Choose two independent runs")
-    if args.provider and args.require_identical:
+    if not args.recordings and args.require_identical:
         parser.error("Identical results can only be required for deterministic replay")
-    report = compare_provider(paths) if args.provider else compare_replay(paths, args.recordings)
+    report = (compare_replay(paths, args.recordings) if args.recordings
+              else compare_provider(paths, ranking=args.provider_ranking))
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.require_identical and report["changes"]:
         raise SystemExit("Replay changed")

@@ -11,6 +11,7 @@ from pipeline.prompt_context import prompt_json
 from pipeline.reflection import _reflect_schema
 from pipeline.structured import parse_json_object
 from pipeline.trace import Timer
+from retrieval.evidence_ranking import EVIDENCE_MODE, STANDARD_MODE
 from retrieval.query import english_sparse_query
 from tool_validation import validate_tool_input
 
@@ -61,7 +62,10 @@ def _decision(text, seen, plan: ResearchPlan | None = None):
 
 
 class LocalEvidenceLoop:
-    def __init__(self, searcher, client):
+    def __init__(self, searcher, client, *, ranking=STANDARD_MODE):
+        if ranking not in (STANDARD_MODE, EVIDENCE_MODE):
+            raise ValueError(f"Unknown reranking policy: {ranking}")
+        self.ranking = ranking
         self.searcher = searcher
         self.client = client
 
@@ -98,6 +102,7 @@ class LocalEvidenceLoop:
             rows = []
             error = None
             radius = None
+            mode = None
             with Timer() as timer:
                 try:
                     if plan:
@@ -126,12 +131,15 @@ class LocalEvidenceLoop:
                             translation = nlu.get("sparse_query_en")
                         sparse = english_sparse_query(final_query, translation)
                         limit = self.searcher.config.result_top_k
+                        mode = args.get("mode", STANDARD_MODE)
+                        if mode == STANDARD_MODE:
+                            mode = self.ranking
                         rows = self.searcher.search(
                             final_query,
                             min(args.get("top_k", limit), limit),
                             filters=filters,
                             sparse_query=sparse,
-                            mode=args.get("mode", "hybrid_rerank"),
+                            mode=mode,
                         )
                     if plan:
                         plan.budget.checkpoint()
@@ -142,6 +150,8 @@ class LocalEvidenceLoop:
                     error = str(exc)
             fields = ("paper_id", "chunk_id", "title", "section")
             trace_input = args if radius is None else {**args, "applied_context": radius}
+            if mode is not None and self.ranking != STANDARD_MODE:
+                trace_input = {**trace_input, "applied_mode": mode}
             trace.record(
                 "EvidenceTool",
                 trace_input,

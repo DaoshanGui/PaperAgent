@@ -87,6 +87,8 @@ def run(args):
         "max_tokens": 4096,
         "retrieval": {"corpus_dir": str(cfg.corpus_dir), "cache_dir": str(cfg.cache_dir)},
     }
+    if args.ranking:
+        runtime["ranking"] = args.ranking
     root = args.output_dir
     root.mkdir(parents=True, exist_ok=False)
     limit = RequestLimit(root, args.max_requests)
@@ -156,6 +158,8 @@ def main():
     for name in ("source-root", "corpus-dir", "cache-dir", "output-dir", "env-file"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--max-requests", type=int, required=True, choices=range(1, 31))
+    parser.add_argument("--ranking", choices=("hybrid_rerank", "evidence_rerank"),
+                        help="Use an explicit arm of the controlled ranking comparison")
     parser.add_argument("--only", choices=CASES, help="Single-case follow-up, excluded from paired scoring")
     if not sys.flags.isolated:
         parser.error("Run with python -I -B eval/provider_sample.py")

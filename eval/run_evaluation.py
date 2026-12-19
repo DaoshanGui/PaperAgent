@@ -550,7 +550,7 @@ def summarize_predictions(predictions: Sequence[Mapping[str, Any]]) -> dict[str,
     """Calculate every metric only from persisted per-sample prediction fields."""
     predictions = [checked_prediction(row) for row in predictions]
     summary: dict[str, Any] = {}
-    for mode in RETRIEVAL_MODES:
+    for mode in (*RETRIEVAL_MODES, "evidence_rerank"):
         rows = [
             row
             for row in predictions
