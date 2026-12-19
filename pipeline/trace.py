@@ -27,6 +27,19 @@ def summarize(value: Any, limit: int = 500) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def memory_diagnostics(value: dict[str, Any]) -> dict[str, Any]:
+    """Report compression and cardinality, never embed the whole archive in a trace."""
+    if "facts" not in value:
+        return value
+    budget = {key: item for key,item in value.get("budget", {}).items()
+              if key not in ("semantic_candidate_ids", "semantic_summary_ids")}
+    return {
+        **{key: value[key] for key in ("mode","schema_version","update_count","compression_count",
+            "last_compression","last_semantic_compression") if key in value},
+        "budget":budget, "fact_count":len(value["facts"]), "summary_count":len(value.get("summary", [])),
+    }
+
+
 @dataclass
 class StageTrace:
     stage: str
@@ -70,6 +83,8 @@ class TurnTrace:
     status: str = "running"
     strategy: str | None = None
     plan: dict[str, Any] | None = None
+    context_usage: dict[str, int] | None = None
+    message_ids: list[int] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.turn_id:
@@ -117,6 +132,8 @@ class TurnTrace:
             "stages": [stage.to_dict() for stage in self.stages],
             **({"strategy": self.strategy} if self.strategy else {}),
             **({"plan": self.plan} if self.plan is not None else {}),
+            **({"context_usage": self.context_usage} if self.context_usage is not None else {}),
+            **({"message_ids": list(self.message_ids)} if self.message_ids else {}),
         }
 
 

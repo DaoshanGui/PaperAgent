@@ -82,7 +82,7 @@ class RequestRouter:
         guard = execute(
             trace,
             "Guardrails",
-            {"user_message": user_message, "memory": memory_context},
+            {"user_message": user_message},
             lambda: self.guardrails.run(user_message, memory_context, history),
             guard_fallback,
         )
@@ -103,7 +103,6 @@ class RequestRouter:
             {
                 "user_message": user_message,
                 "history": history,
-                "memory": memory_context,
                 "request": guard.get("request", {}),
             },
             lambda: self.nlu.run(

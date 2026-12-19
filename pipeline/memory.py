@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from domain.models import GroundingResult
-from pipeline.citations import bind_answer
+from domain.models import Claim, GroundingResult
+from pipeline.dialogue import ConversationMemory
+from pipeline.facts import record_claims
 from pipeline.usage import estimate_text_tokens
 
 MEMORY_MODES = frozenset({"off", "on", "compressed"})
@@ -57,15 +57,6 @@ def _unique(values: Sequence[Any]) -> list[Any]:
     return result
 
 
-def _normalize(value: str) -> str:
-    return re.sub(r"[^\w]+", " ", value.casefold(), flags=re.UNICODE).strip()
-
-
-def _is_traceable(value: str, source: str) -> bool:
-    needle = _normalize(value)
-    return bool(needle and f" {needle} " in f" {source} ")
-
-
 def _valid_evidence(evidence: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     valid: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -85,6 +76,16 @@ def _valid_evidence(evidence: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
         seen.add(chunk_id)
         valid.append(dict(item))
     return valid
+
+
+def _legacy_claims(generated: Mapping[str, Any]) -> tuple[Claim, ...]:
+    """Adapter for older integrations and replay files containing only answer/audit pairs."""
+    from pipeline.citations import bind_answer
+
+    answer = generated.get("answer", "")
+    if not isinstance(answer, str):
+        return ()
+    return bind_answer(answer, generated.get("grounding_validation")).claims
 
 
 @dataclass
@@ -116,9 +117,9 @@ class ResearchMemory:
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
-        if not isinstance(self.update_count, int) or self.update_count < 0:
+        if type(self.update_count) is not int or self.update_count < 0:
             raise ValueError("update_count must be a non-negative integer")
-        if not isinstance(self.compression_count, int) or self.compression_count < 0:
+        if type(self.compression_count) is not int or self.compression_count < 0:
             raise ValueError("compression_count must be a non-negative integer")
         for name in ("last_compression", "last_semantic_compression"):
             if not isinstance(getattr(self, name), dict):
@@ -134,6 +135,8 @@ class ResearchMemory:
             if not all(isinstance(item, dict) for item in getattr(self, name)):
                 raise TypeError(f"{name} items must be dictionaries")
         for fact in (*self.verified_facts, *self.summary):
+            if "source_spans" in fact and (not isinstance(fact["source_spans"], list) or not all(isinstance(span, dict) for span in fact["source_spans"])):
+                raise TypeError("source_spans must be a list of objects")
             for name in ("source_chunk_ids", "source_paper_ids"):
                 sources = fact.get(name, [])
                 if not isinstance(sources, list) or not all(isinstance(item, str) for item in sources):
@@ -147,9 +150,13 @@ class ResearchMemory:
     ) -> ResearchMemory:
         if value is not None and not isinstance(value, Mapping):
             raise TypeError("memory value must be a mapping or None")
-        if value is not None and "schema_version" in value and value["schema_version"] != 2:
+        if value is not None and "schema_version" in value and (type(value["schema_version"]) is not int or value["schema_version"] not in (1, 2)):
             raise ValueError("unsupported memory schema_version")
         payload = deepcopy(dict(value or {}))
+        if payload.get("schema_version") == 1:
+            if any(key in payload for key in ("active", "facts", "summary")):
+                raise ValueError("invalid legacy memory fields")
+            payload.pop("schema_version")
         if payload.get("schema_version") == 2 and not all(
             name in payload for name in ("active", "facts", "summary")
         ):
@@ -188,22 +195,8 @@ class ResearchMemory:
                 raise TypeError("saved facts and summaries require text")
         return memory
 
-    def _traceable_values(
-        self,
-        values: Any,
-        source: str,
-    ) -> list[str]:
-        if not isinstance(values, list):
-            return []
-        return _unique(
-            [
-                item.strip()
-                for item in values
-                if isinstance(item, str)
-                and item.strip()
-                and _is_traceable(item, source)
-            ]
-        )
+    def conversation(self) -> ConversationMemory:
+        return ConversationMemory(**{key: getattr(self, name) for name, key in _ACTIVE_FIELDS.items()})
 
     def _protected_fact_indexes(self) -> set[int]:
         """Protect recent writes and facts supporting the current cited chunks."""
@@ -246,6 +239,7 @@ class ResearchMemory:
         traceable_context: Sequence[Any] = (),
         generated: Mapping[str, Any] | None = None,
         grounding: GroundingResult | None = None,
+        claims: Sequence[Claim] | None = None,
         turn_number: int | None = None,
     ) -> None:
         """Update from traceable NLU values and evidence actually cited by generation."""
@@ -271,88 +265,20 @@ class ResearchMemory:
         )
         used = [evidence_by_id[citation] for citation in valid_citations]
 
-        source_payload = {
-            "user_message": user_message,
-            "prior_memory": self.context(),
-            "evidence": valid_evidence,
-            "history": list(traceable_context),
-        }
-        source = _normalize(
-            json.dumps(source_payload, ensure_ascii=False, sort_keys=True, default=str)
+        # The compatibility snapshot keeps the original v2 "active" section.
+        dialogue = self.conversation().advance(
+            user_message=user_message, nlu=nlu, evidence=valid_evidence, cited=used,
+            prior=self.context(), history=traceable_context, unresolved=unresolved,
         )
-        # Reuse the existing intent classifier to reset focus on a new task.
-        # Historical claims remain available in facts, independently of active.
-        if nlu.get("intent") == "new_search":
-            for name in _ACTIVE_FIELDS:
-                setattr(self, name, [])
-        # On follow-ups, omitted fields preserve the preceding focus.
-        for name, key in (("entities", "resolved_references"),
-                          ("constraints", "constraints"),
-                          ("comparison_targets", "comparison_targets")):
-            values = self._traceable_values(nlu.get(key, []), source)
-            if values:
-                setattr(self, name, values)
-        if used:
-            self.confirmed_papers = _unique(
-                [{"paper_id": item["paper_id"], "title": item["title"]} for item in used]
-            )
-            self.citations = valid_citations
+        for name, key in _ACTIVE_FIELDS.items():
+            setattr(self, name, getattr(dialogue, key))
         if not unresolved or partial_answer:
-            self._record_claims(generated or {}, evidence_by_id, valid_citations,
-                                turn_number if turn_number is not None else self.update_count + 1,
-                                grounding)
-        message = (user_message or "").strip()
-        if unresolved and message:
-            self.unresolved_questions = _unique(self.unresolved_questions + [message])
-        elif message:
-            self.unresolved_questions = [
-                question
-                for question in self.unresolved_questions
-                if question != message
-            ]
+            if claims is None:
+                claims = grounding.claims if grounding is not None else _legacy_claims(generated or {})
+            record_claims(self.verified_facts, claims, evidence_by_id, valid_citations,
+                          turn_number if turn_number is not None else self.update_count + 1)
         self.update_count += 1
         self.maybe_compress()
-
-    def _record_claims(
-        self, generated: Mapping[str, Any], evidence: Mapping[str, Mapping[str, Any]],
-        citations: Sequence[str], turn: int, grounding: GroundingResult | None,
-    ) -> None:
-        """Reuse the generation audit; never turn arbitrary evidence prefixes into facts."""
-        answer = generated.get("answer", "")
-        if not isinstance(answer, str):
-            return
-        # Legacy callers supply only the old answer/audit dictionaries.
-        if grounding is None:
-            grounding = bind_answer(answer, generated.get("grounding_validation"))
-        for claim in grounding.claims:
-            text, refs = claim.text, claim.sources
-            if not claim.supported or claim.kind != "paper" or text not in answer:
-                continue
-            if not refs or any(chunk not in citations or chunk not in evidence
-                               or evidence[chunk]["paper_id"] != paper for paper, chunk in refs):
-                continue
-            chunks = sorted({chunk for _, chunk in refs})
-            spans = [
-                {**span, "paper_id": paper, "chunk_id": cid,
-                 "document_version": evidence[cid]["document_version"],
-                 "evidence_version": evidence[cid]["evidence_version"]}
-                for paper, cid in refs for span in evidence[cid].get("source_spans", [])
-            ]
-            identity = [text, chunks, spans] if spans else [text, chunks]
-            fact_id = "f-" + hashlib.sha256(_marker(identity).encode()).hexdigest()[:16]
-            previous = next((f for f in self.verified_facts if f.get("id") == fact_id), None)
-            if previous is not None:
-                previous["last_used_turn"] = turn
-                self.verified_facts.remove(previous)
-                self.verified_facts.append(previous)
-            else:
-                self.verified_facts.append({
-                    "id": fact_id, "text": text, "kind": "audited_claim",
-                    "source_chunk_ids": chunks,
-                    **({"source_spans": spans} if spans else {}),
-                    "source_paper_ids": sorted({paper for paper, _ in refs}),
-                    "created_turn": turn, "last_used_turn": turn,
-                })
 
     def _deduplicate(self) -> None:
         """Remove exact duplicates without merging different claims or sources."""

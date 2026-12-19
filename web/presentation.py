@@ -1,6 +1,5 @@
 """Explicit public projections: no chunks, prompts, model state, or local paths."""
 
-import json
 import re
 from uuid import uuid4
 from urllib.parse import urlsplit
@@ -10,20 +9,19 @@ from markdown_it.common.utils import escapeHtml
 
 from pipeline.citations import CITATION_PATTERN
 from pipeline.memory import restore_session_memory
-from pipeline.prompt_context import question_context
-from pipeline.usage import estimate_text_tokens
+from pipeline.context_budget import ContextBudget, DEFAULT_TOKENS
 
 
-def session_metrics(state, turns):
+def session_metrics(state, turns, context_limit=DEFAULT_TOKENS):
     """Expose only counts; conversation text and memory contents remain private."""
     finished = [turn for turn in turns if turn['status'] in {'completed', 'error'}]
     usage = [turn['result']['usage'] for turn in finished if (turn.get('result') or {}).get('usage') is not None]
     input_tokens = state.get('total_input_tokens', 0)
     output_tokens = state.get('total_output_tokens', 0)
-    recent = question_context('', state.get('messages', []))['history']
-    history_tokens = estimate_text_tokens(json.dumps(recent, ensure_ascii=False, default=str)) if recent else 0
     memory, error = restore_session_memory(state.get('research_memory'), state.get('memory_mode'))
-    memory_tokens = memory.estimated_tokens() if error is None else 0
+    view = ContextBudget(context_limit).select(state.get('messages', []), memory)
+    history_tokens = view.usage['history_tokens']
+    memory_tokens = view.usage['memory_tokens'] if error is None else 0
     return {
         'usage': {'input_tokens': input_tokens, 'output_tokens': output_tokens,
                   'total_tokens': input_tokens + output_tokens,
@@ -31,7 +29,7 @@ def session_metrics(state, turns):
                   'unreported_calls': sum(item['call_count'] - item['reported_calls'] for item in usage),
                   'untracked_turns': len(finished) - len(usage)},
         'context': {'estimated_tokens': history_tokens + memory_tokens,
-                    'history_tokens': history_tokens, 'recent_messages': len(recent),
+                    'history_tokens': history_tokens, 'recent_messages': len(view.history), 'limit': context_limit,
                     'memory_tokens': memory_tokens, 'memory_mode': memory.mode,
                     'memory_unavailable': error is not None,
                     'memory_budget': memory.compression_token_threshold if memory.mode == 'compressed' else None},
@@ -209,7 +207,7 @@ def readable_trace(trace):
             summary = data.get("message", "导入未完成。")
         elif name == "Memory":
             compression = data.get("last_semantic_compression", {})
-            summary = f"保留 {len(data.get('facts', []))} 条论文结论，供后续追问使用。"
+            summary = f"保留 {data.get('fact_count', len(data.get('facts', [])))} 条论文结论，供后续追问使用。"
             fields = [("记忆压缩", "已完成语义压缩" if compression.get("status") == "applied" else "本轮已更新记忆")]
             if data.get("mode") == "off":
                 summary, fields = "结构化记忆已关闭。", []

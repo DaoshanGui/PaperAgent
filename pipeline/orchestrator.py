@@ -13,6 +13,7 @@ from domain.models import Citation, EvidenceChunk, ExecutionStatus, TurnResult, 
 from pipeline.budget import BudgetedClient, TurnBudget
 from pipeline.citations import bind_answer, render_references
 from pipeline.client import NativeProviderClient
+from pipeline.context_budget import DEFAULT_TOKENS, ContextBudget
 from pipeline.discovery import CatalogueSearch
 from pipeline.evidence import EvidenceRefinementResult, EvidenceStrategy
 from pipeline.evidence_loop import LocalEvidenceLoop
@@ -25,7 +26,7 @@ from pipeline.prompt_context import question_context
 from pipeline.refinement import EvidenceRefiner, RerankStage, RetrieveStage
 from pipeline.reflection import ReflectStage
 from pipeline.routing import RequestRouter, resolve_profile
-from pipeline.trace import Timer, TurnTrace
+from pipeline.trace import Timer, TurnTrace, memory_diagnostics
 from pipeline.understanding import GuardrailsStage, NLUStage
 from pipeline.usage import summarize_usage
 from retrieval.config import RetrievalConfig
@@ -91,7 +92,9 @@ class PipelineResult:
 
 
 @dataclass
-class PreparedTurn:
+class WorkingMemory:
+    """Per-request context. Only a reviewed turn can change persistent memory."""
+
     trace: TurnTrace
     question: str
     history: list[dict[str, Any]]
@@ -99,6 +102,7 @@ class PreparedTurn:
     memory_error: str | None
     usage_start: int
     token_before: tuple[int, int]
+    plan: ResearchPlan | None = None
 
 
 @dataclass
@@ -149,6 +153,9 @@ class ResearchPipeline:
             self.runtime_config.get("evidence_strategy", "tools") if strategy is None else strategy
         )
         self.strategy = EvidenceStrategy(chosen)
+        self.context_budget = ContextBudget(
+            self.runtime_config.get("context_budget_tokens", DEFAULT_TOKENS)
+        )
         self.client = client
         self.budget = None
         if self.strategy is EvidenceStrategy.PLANNED:
@@ -186,18 +193,24 @@ class ResearchPipeline:
         if isinstance(self.client, NativeProviderClient):
             self.client.on_event = handler
 
-    def _question_context(self, user_message, history, nlu, memory):
+    def _paper_titles(self):
         # Active focus contains only the latest papers. The corpus registry resolves
         # older paper IDs still retained in historical facts and summaries.
         titles = {}
-        if nlu.get("intent") == "follow_up" and self.config.papers_meta_path.exists():
+        if self.config.papers_meta_path.exists():
             titles = {
                 paper["paper_id"]: paper["title"]
                 for line in self.config.papers_meta_path.read_text(encoding="utf-8").splitlines()
                 if line.strip()
                 for paper in [json.loads(line)]
             }
-        return question_context(user_message, history, nlu=nlu, memory=memory, paper_titles=titles)
+        return titles
+
+    def _question_context(self, user_message, history, nlu, memory):
+        titles = self._paper_titles() if nlu.get("intent") == "follow_up" else {}
+        return self.context_budget.downstream(
+            question_context(user_message, history, nlu=nlu, memory=memory, paper_titles=titles)
+        )
 
     def _emit(self, kind, **data):
         if self.on_event is not None:
@@ -241,7 +254,7 @@ class ResearchPipeline:
             trace.record(
                 name,
                 stage_input,
-                fallback,
+                memory_diagnostics(fallback) if name == "Memory" else fallback,
                 timer.elapsed_ms,
                 status="error",
                 error=error,
@@ -259,7 +272,7 @@ class ResearchPipeline:
         trace.record(
             name,
             stage_input,
-            output,
+            memory_diagnostics(output) if name == "Memory" else output,
             timer.elapsed_ms,
             status=status,
             started_at=timer.started_at,
@@ -300,7 +313,6 @@ class ResearchPipeline:
                 local_answer, [], "meta", "answer", [], trace, usage=summarize_usage([])
             )
 
-        history = list(state.messages)
         usage_start = len(getattr(self.client, "usage_calls", []))
         token_before = (
             int(getattr(self.client, "input_tokens", 0) or 0),
@@ -308,18 +320,24 @@ class ResearchPipeline:
         )
 
         memory, memory_error = restore_session_memory(state.research_memory, state.memory_mode)
-        turn = PreparedTurn(
+        view = self.context_budget.select(
+            state.messages,
+            memory,
+            query=user_message,
+            focus=focus,
+            titles=self._paper_titles() if memory.verified_facts or memory.summary else {},
+        )
+        trace.context_usage = view.usage
+        history, memory_context = view.history, view.memory
+        turn = WorkingMemory(
             trace, user_message, history, memory, memory_error, usage_start, token_before
         )
-        memory_context = memory.context()
-        if focus:
-            memory_context["user_declared_focus"] = focus
         router = RequestRouter(
             self.guardrails, self.nlu, self.online_enabled, self.paper_importer is not None
         )
         route = router.route(user_message, history, memory_context, trace, self._execute)
         nlu = route.nlu
-        plan = ResearchPlan.build(nlu, route.kind, self.budget) if self.budget else None
+        turn.plan = ResearchPlan.build(nlu, route.kind, self.budget) if self.budget else None
         evidence = []
         catalogue = None
         refinement = None
@@ -335,14 +353,14 @@ class ResearchPipeline:
             catalogue, evidence, reflection = discovery.run(user_message, nlu, trace)
         elif route.kind == "evidence":
             context = self._question_context(user_message, history, nlu, memory_context)
-            refinement = self._collect(nlu, context, state.citations, trace, plan)
+            refinement = self._collect(nlu, context, state.citations, trace, turn.plan)
             evidence, reflection = refinement.evidence, refinement.reflection
         else:
             reflection = route.decision
 
         decision = EvidenceDecision(nlu, reflection, evidence, catalogue, refinement)
         generated = self._generate(turn, decision, memory_context, profile, focus)
-        return self._commit(state, turn, decision, generated, plan)
+        return self._commit(state, turn, decision, generated)
 
     def _import(self, targets):
         if self.budget:
@@ -404,11 +422,11 @@ class ResearchPipeline:
     def _commit(
         self,
         state: AgentState,
-        turn: PreparedTurn,
+        turn: WorkingMemory,
         decision: EvidenceDecision,
         generated: dict[str, Any],
-        plan: ResearchPlan | None,
     ) -> PipelineResult:
+        plan = turn.plan
         trace, user_message, history = turn.trace, turn.question, turn.history
         nlu, evidence = decision.nlu, decision.evidence
         memory, memory_error = turn.memory, turn.memory_error
@@ -442,21 +460,21 @@ class ResearchPipeline:
             trace,
             "Memory",
             {"mode": memory.mode, "citations": generated.get("citations", [])},
-            lambda: self.memory_stage.run(
+            lambda: self.memory_stage.commit(
                 memory,
                 user_message=user_message,
                 nlu=nlu,
                 evidence=evidence,
-                generated=generated,
-                grounding=grounding,
+                citations=generated.get("citations", []),
+                claims=grounding.claims,
                 reflect=reflection,
                 traceable_context=history,
                 turn_number=state.turn_count + 1,
             ),
             memory.to_dict(),
         )
+        memory_trace = trace.stages[-1]
         if memory_error is not None:
-            memory_trace = trace.stages[-1]
             if memory_trace.status == "ok":
                 memory_trace.status = "degraded"
             memory_trace.error = f"Invalid research memory was reset: {memory_error}"
