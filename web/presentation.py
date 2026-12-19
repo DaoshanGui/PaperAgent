@@ -10,7 +10,7 @@ from markdown_it.common.utils import escapeHtml
 
 from pipeline.citations import CITATION_PATTERN
 from pipeline.memory import restore_session_memory
-from pipeline.stages import question_context
+from pipeline.prompt_context import question_context
 from pipeline.usage import estimate_text_tokens
 
 
@@ -101,7 +101,7 @@ def streaming_answer_html(text):
 
 
 LABELS = {
-    "Profile": "个人档案",
+    "Budget": "执行预算", "Profile": "个人档案",
     "Guardrails": "理解问题范围", "NLU": "整理问题", "Retrieve": "查找论文",
     "EvidenceTool": "查找论文依据", "Rerank": "筛选相关依据", "Reflect": "检查证据是否足够",
     "Generate": "组织并检查回答", "Memory": "更新会话记忆", "Import": "保存原文并更新索引",
@@ -119,6 +119,8 @@ def readable_trace(trace):
         fields = []
         if stage["status"] == "skipped":
             summary = "本轮无需执行这一步。"
+        elif name == "Budget":
+            summary = "已达到本轮执行预算，停止后续调用。"
         elif name == "Profile":
             summary = data["notice"]
         elif name == "NLU":
@@ -225,4 +227,16 @@ def readable_trace(trace):
                        "duration_ms": stage["duration_ms"], "attempt": stage["meta"].get("attempt"),
                        "summary": summary,
                        "details": [{"label": k, "value": str(v)} for k, v in fields if v]})
+    if trace.plan:
+        plan = trace.plan
+        budget = plan["budget"]
+        details = []
+        for task in plan["tasks"]:
+            label = " · ".join(filter(None, (task["target"], task["question"])))
+            details.append({"label": label,
+                            "value": f'获取 {len(task["acquired"])} 段，选用 {len(task["selected"])} 段，通过核验 {len(task["verified"])} 段'})
+        details.extend({"label": "尚缺证据", "value": gap} for gap in plan["gaps"])
+        stages.append({"name": "证据覆盖与预算", "status": "ok", "duration_ms": 0, "attempt": None,
+                       "summary": f'工具调用 {budget["tool_calls"]}/{budget["max_tool_calls"]} 次，模型调用 {budget["model_calls"]}/{budget["max_model_calls"]} 次。',
+                       "details": details})
     return {"status": trace.status, "duration_ms": sum(s["duration_ms"] for s in stages), "stages": stages}

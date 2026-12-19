@@ -2,7 +2,14 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
+
+
+class EvidenceStrategy(StrEnum):
+    TOOLS = "tools"
+    PLANNED = "planned"
+    LEGACY = "legacy"
 
 
 def _validated_records(value: Any, stage: str) -> list[dict[str, Any]]:

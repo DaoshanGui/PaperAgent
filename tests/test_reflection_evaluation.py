@@ -261,6 +261,7 @@ def test_failed_dialogue_preserves_denominator_without_fabricating_history(tmp_p
         FakeSearcher(),
         RetrievalConfig(corpus_dir=tmp_path),
         e_by_source,
+        strategy="legacy",
     )
     for task in ("memory", "e2e"):
         assert [p["status"] for p in predictions if p["task"] == task] == [

@@ -117,7 +117,7 @@ def test_roundtrip_cli_and_trace_expose_budget_without_putting_it_in_prompt():
     assert payload["budget"]["status"] == "needs_semantic_compression"
     assert payload["last_compression"]["changed"] is False
     state = AgentState(research_memory=saved)
-    result = ResearchPipeline(client=standard_client(), searcher=FakeSearcher()).run("method", state)
+    result = ResearchPipeline(strategy="legacy", client=standard_client(), searcher=FakeSearcher()).run("method", state)
     assert result.trace.stages[-1].output["budget"]["over_budget"] is True
     assert "budget" not in restored.context()
 

@@ -344,7 +344,7 @@ def test_pipeline_uses_shared_client_tokens_and_preserves_current_turn_when_comp
     client = SharedClient()
     value = memory()
     state = AgentState(research_memory=value.to_dict(), turn_count=10)
-    result = ResearchPipeline(client=client, searcher=FakeSearcher()).run(
+    result = ResearchPipeline(strategy="legacy", client=client, searcher=FakeSearcher()).run(
         "method", state
     )
     assert result.trace.status == "ok"

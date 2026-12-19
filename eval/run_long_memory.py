@@ -15,6 +15,7 @@ from typing import Any
 
 from agent import AgentState
 from config import has_api_key, load_config
+from eval.tool_cache import collect_turn, evidence_turn
 from eval.checkpoints import experiment_identity, fingerprint, prepare_run
 from eval.datasets import read_jsonl
 from eval.execution import execution_record
@@ -23,7 +24,8 @@ from pipeline.client import NativeProviderClient
 from pipeline.memory import ResearchMemory
 from pipeline.memory_compression import SemanticMemoryCompressor
 from pipeline.orchestrator import ResearchPipeline
-from pipeline.stages import MemoryStage, parse_json_object
+from pipeline.memory_stage import MemoryStage
+from pipeline.structured import parse_json_object
 from retrieval.config import RetrievalConfig
 
 VARIANTS = ("off", "on", "rules", "semantic")
@@ -43,11 +45,31 @@ class CachedClient:
 
     def __init__(self, config: dict, directory: Path):
         self.backend = NativeProviderClient(config)
+        self.config = dict(config)
         self.model = self.backend.model
         self.directory = directory
         self.identity = fingerprint(config)
         self.input_tokens = self.output_tokens = 0
         self.events: list[dict] = []
+
+    def metered_stream(self, stage, **request):
+        started = time.monotonic()
+        try:
+            turn, usage, cached = evidence_turn(
+                self.directory, self.identity, request,
+                lambda: collect_turn(self.backend.metered_stream(stage, **request), self.backend.usage_calls),
+            )
+            self.input_tokens += usage["input_tokens"] or 0
+            self.output_tokens += usage["output_tokens"] or 0
+            self.events.append({**usage, "cached": cached, "status": "ok",
+                                "usage_reported": usage["input_tokens"] is not None,
+                                "input_tokens": usage["input_tokens"] or 0, "output_tokens": usage["output_tokens"] or 0,
+                                "elapsed_ms": (time.monotonic() - started) * 1000})
+            yield turn
+        except Exception as exc:
+            self.events.append({"stage": stage, "cached": False, "status": "error",
+                                "error": type(exc).__name__, "elapsed_ms": (time.monotonic() - started) * 1000})
+            raise
 
     def complete(self, stage: str, prompt: str) -> str:
         path = self.directory / (fingerprint([self.identity, stage, prompt]) + ".json")
@@ -236,6 +258,7 @@ def run_dialogue(
     budget: int = 512,
     recent: int = 4,
     searcher=None,
+    strategy="tools",
 ) -> list[dict]:
     if variant not in VARIANTS or suite not in ("replay", "e2e"):
         raise ValueError("invalid variant/suite")
@@ -249,7 +272,7 @@ def run_dialogue(
     state = AgentState(memory_mode=mode, research_memory=memory.to_dict())
     pipeline = None
     if suite == "e2e":
-        pipeline = ResearchPipeline(retrieval, client=client, searcher=searcher)
+        pipeline = ResearchPipeline.build(retrieval, client=client, searcher=searcher, strategy=strategy)
         if variant == "rules":
             pipeline.memory_stage = MemoryStage(
                 None
@@ -524,6 +547,7 @@ def main() -> int:
         "--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS)
     )
     parser.add_argument("--model", default=None)
+    parser.add_argument("--strategy", choices=("tools", "legacy", "planned"), default="tools")
     parser.add_argument("--judge-model", default=None)
     parser.add_argument("--budget", type=int, default=512)
     parser.add_argument("--recent-facts", type=int, default=4)
@@ -554,6 +578,7 @@ def main() -> int:
         "selected_conversations": selected,
         "suites": suites,
         "variants": args.variants,
+        "evidence_strategy": args.strategy,
         "repeats": args.repeats,
         "condition_turns": len(selected)
         * 16
@@ -644,6 +669,7 @@ def main() -> int:
                             retrieval=retrieval,
                             budget=args.budget,
                             recent=args.recent_facts,
+                            strategy=args.strategy,
                         )
                         for record in batch:
                             record["repeat"] = repeat + 1

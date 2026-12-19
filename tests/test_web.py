@@ -25,7 +25,7 @@ from web.store import Store
 
 
 def factory(config):
-    return ResearchPipeline(config, client=standard_client(), searcher=FakeSearcher())
+    return ResearchPipeline(config, strategy="legacy", client=standard_client(), searcher=FakeSearcher())
 
 
 @pytest.fixture
@@ -94,7 +94,7 @@ def test_intro_then_concepts_are_generated_after_session_restore(setup):
     )
 
     def routed(config):
-        return ResearchPipeline(config, client=model, searcher=FakeSearcher())
+        return ResearchPipeline(config, strategy="legacy", client=model, searcher=FakeSearcher())
 
     with TestClient(create_app(*setup, pipeline_factory=routed), headers=HEADERS) as client:
         sid = client.post("/api/sessions").json()["id"]
@@ -270,7 +270,7 @@ def test_markdown_safety_and_reference_buttons():
 
 def test_failed_generation_points_to_web_trace(setup):
     def rejected(config):
-        return ResearchPipeline(config, client=standard_client(Grounding=json.dumps({
+        return ResearchPipeline(config, strategy="legacy", client=standard_client(Grounding=json.dumps({
             "action": "refuse", "claims": [{"id": 1, "kind": "paper", "supported": False, "reason": "unsupported"}]
         })), searcher=FakeSearcher())
 

@@ -90,6 +90,7 @@ class Claim:
     sources: tuple[tuple[str, str], ...]
     kind: str = "paper"
     supported: bool = False
+    task_ids: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

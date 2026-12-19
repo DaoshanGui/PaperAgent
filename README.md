@@ -49,8 +49,14 @@ python nano_claude.py --model deepseek-flash
 
 有上一版索引时，论文库会显示“回滚索引”。切换前会重新校验副本，回滚只改变检索范围和结果，保留原文、会话与笔记。磁盘需要容纳当前版、上一版和构建时的临时文件。详见[证据定位和回滚验证](docs/evaluation.md#第四阶段回归)。
 
+## 问答与核验
+
+回答生成时，网页会标明尚未核验的草稿。完成引用与事实审查后，才能点击引用或保存对应笔记。生成中断时不会把草稿写入会话记忆。
+
+默认沿用本地工具取证策略。用 `python -m web --strategy planned` 或 `python nano_claude.py --strategy planned` 可以试用分任务取证。在网页“查看回答过程”或终端 `/trace` 中查看每篇论文获取和核验的段落、未解决的问题以及本轮预算。启动参数仅对当次运行生效。
+
 ## 评测与设计
 
-安装 `requirements-dev.txt` 中的依赖后，运行 `make check` 做离线回归检查。准备好示例语料、索引和模型缓存后，运行 `make baseline` 复核全库排名，运行 `make check-scope` 复核限定论文的排名。这三条命令都不调用付费 API。详见[评测指南](docs/evaluation.md)。
+安装 `requirements-dev.txt` 中的依赖后，运行 `make check` 做离线回归检查。准备好示例语料、索引和模型缓存后，运行 `make baseline` 复核全库排名，运行 `make check-scope` 复核限定论文的排名。运行 `make check-agents OUTPUT_DIR=eval/results/agent-run-01` 对照三种取证策略。这四条命令都不调用付费 API。详见[评测指南](docs/evaluation.md)。
 
 50 道验证题上，混合检索加重排序的段落 Recall@5 为 **39.98%**。在固定论文证据的 220 轮问答中，优化后平均每轮 API Token 减少 **33.39%**。见[评测指南与指标说明](docs/evaluation.md)和[会话记忆设计](docs/memory.md)。

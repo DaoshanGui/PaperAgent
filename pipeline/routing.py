@@ -16,7 +16,9 @@ class Route:
     decision: dict[str, Any] | None = None
 
 
-def resolve_profile(user_message, store, trace):
+def resolve_profile(
+    user_message: str, store: Any, trace: TurnTrace
+) -> tuple[str, dict[str, str], dict[str, str], str | None]:
     if store is None:
         return user_message, {}, {}, None
     turn = parse_profile_turn(user_message)

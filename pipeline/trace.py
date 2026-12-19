@@ -68,6 +68,8 @@ class TurnTrace:
     started_at: str = field(default_factory=utc_now)
     ended_at: str | None = None
     status: str = "running"
+    strategy: str | None = None
+    plan: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.turn_id:
@@ -113,6 +115,8 @@ class TurnTrace:
             "user_message": self.user_message, "status": self.status,
             "started_at": self.started_at, "ended_at": self.ended_at,
             "stages": [stage.to_dict() for stage in self.stages],
+            **({"strategy": self.strategy} if self.strategy else {}),
+            **({"plan": self.plan} if self.plan is not None else {}),
         }
 
 

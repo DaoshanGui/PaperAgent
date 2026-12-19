@@ -57,6 +57,7 @@ def _claims(answer: str, audit: Mapping[str, Any]) -> list[tuple[int, int, Claim
                 sources,
                 record.get("kind", "paper"),
                 record.get("supported") is True,
+                tuple(record["task_ids"]) if isinstance(record.get("task_ids"), list) else None,
             )
             result.append((start + left, start + right, claim))
             left = right

@@ -92,7 +92,7 @@ def controlled_pipeline(runtime, client, searcher, row, mode):
         else set()
     )
     probe = FirstPassRemoval(searcher, excluded)
-    pipeline = ResearchPipeline(runtime, client=client, searcher=probe)
+    pipeline = ResearchPipeline.build(runtime, client=client, searcher=probe, strategy="legacy")
     pipeline.guardrails = ComponentGuard()
     pipeline.nlu = ComponentNLU(row)
     pipeline.refiner.max_second_retrievals = int(mode == "on")

@@ -8,11 +8,11 @@ export TOKENIZERS_PARALLELISM = false
 export OMP_NUM_THREADS = 1
 export MKL_NUM_THREADS = 1
 
-.PHONY: check baseline verify-baseline check-scope
+.PHONY: check baseline verify-baseline check-scope check-agents
 
 check:
 	$(PYTHON) -B -m ruff check --no-cache .
-	$(PYTHON) -B -m ruff check --no-cache --select F eval tests domain retrieval/provenance.py pipeline/citations.py \
+	$(PYTHON) -B -m ruff check --no-cache --select F eval tests domain retrieval/provenance.py pipeline \
 		web/documents.py web/index_manager.py web/citation_views.py web/library.py
 	$(PYTHON) -B -m mypy --cache-dir=/dev/null
 	$(PYTHON) -B -m pytest -p no:cacheprovider -q -rsx
@@ -30,3 +30,6 @@ verify-baseline:
 
 check-scope:
 	$(PYTHON) -B -m eval.verify_scope --cache-dir "$(CACHE_DIR)"
+
+check-agents:
+	$(PYTHON) -B -m eval.compare_agents --output-dir "$(OUTPUT_DIR)"

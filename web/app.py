@@ -49,7 +49,7 @@ class Workspace:
         self.store = Store(self.root)
         self.library = Library(self.store, self.root, RetrievalConfig.from_mapping(config))
         self.library.bootstrap()
-        self.pipeline_factory = pipeline_factory or ResearchPipeline.with_native_provider
+        self.pipeline_factory = pipeline_factory or ResearchPipeline.build
         self.index_builder = index_builder or self.library.rebuild
         self.literature = ArxivSearch()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paperagent")
@@ -162,7 +162,8 @@ class Workspace:
                 output = stage.output if isinstance(stage.output, dict) else {}
                 logger.warning("%s / %s: %s", result.trace.turn_id, stage.stage,
                                stage.error or output.get("generation_error") or output.get("reason") or "stage incomplete")
-                if stage.stage in {"Reflect", "Generate"}:
+                limited = result.trace.plan and result.trace.plan["budget"]["stopped_by"]
+                if not limited and stage.stage in {"Reflect", "Generate"}:
                     display_answer = "这轮回答未能完成。请展开下方“查看回答过程”，查看失败步骤和原因。"
         references, citations = public_citations(result, self.library)
         public = {"answer_html": answer_html(display_answer, references, result.citation_instances),

@@ -9,6 +9,7 @@ Options:
   -p, --print          Non-interactive: run prompt and exit (also --print-output)
   -m, --model MODEL    Override model
   --online             Enable arXiv literature search
+  --strategy STRATEGY  Choose paper evidence strategy (tools, planned, legacy)
   --data-dir DIR       Choose the local workspace for your personal profile (default .paperagent)
   --accept-all         Never ask permission (dangerous)
   --verbose            Show thinking + token counts
@@ -515,10 +516,7 @@ def repl(
     research_config = deepcopy(config)
     def make_research_pipeline():
         from pipeline.orchestrator import ResearchPipeline
-        if research_client_override is not None:
-            pipeline = ResearchPipeline(config, client=research_client_override, searcher=research_searcher)
-        else:
-            pipeline = ResearchPipeline.with_native_provider(config, searcher=research_searcher)
+        pipeline = ResearchPipeline.build(config, client=research_client_override, searcher=research_searcher)
         pipeline.profile_store = profile_store
         return pipeline
 
@@ -648,6 +646,7 @@ def main():
                         dest="print_mode", action="store_true",
                         help="Non-interactive mode: run prompt and exit")
     parser.add_argument("-m", "--model", help="Override model")
+    parser.add_argument("--strategy", choices=("tools", "legacy", "planned"), help="Paper evidence strategy")
     parser.add_argument("--online", action="store_true", help="Enable arXiv literature search")
     parser.add_argument("--data-dir", type=Path, default=Path(".paperagent"), help="Local PaperAgent workspace")
     parser.add_argument("--accept-all", action="store_true",
@@ -678,6 +677,8 @@ def main():
 
     # Apply CLI overrides first (so key check uses the right provider)
     config["research_mode"] = not args.coding
+    if args.strategy:
+        config["evidence_strategy"] = args.strategy
     config["online_enabled"] = args.online
     if args.model:
         config["model"] = args.model.replace(":", "/", 1)

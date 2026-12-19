@@ -30,7 +30,7 @@ def test_general_question_and_follow_up_skip_search_and_do_not_create_paper_fact
     )
     searcher = FakeSearcher()
     state = AgentState()
-    pipeline = ResearchPipeline(client=client, searcher=searcher)
+    pipeline = ResearchPipeline(strategy="legacy", client=client, searcher=searcher)
     for question in ("RAG 是什么", "它有哪些局限"):
         result = pipeline.run(question, state)
         assert result.action == "answer"
@@ -85,7 +85,7 @@ def test_unrelated_request_does_not_reach_generation():
     client = standard_client(
         Guardrails=json.dumps({"action": "refuse", "reason": "travel request"})
     )
-    result = ResearchPipeline(client=client, searcher=FakeSearcher()).run(
+    result = ResearchPipeline(strategy="legacy", client=client, searcher=FakeSearcher()).run(
         "帮我规划旅游路线", AgentState()
     )
     assert result.action == "refuse"
@@ -144,7 +144,7 @@ def test_partial_answer_preserves_only_paper_claims_and_records_unresolved_quest
         Grounding=json.dumps(audit),
     )
     state = AgentState(memory_mode="on")
-    result = ResearchPipeline(client=client, searcher=FakeSearcher()).run(
+    result = ResearchPipeline(strategy="legacy", client=client, searcher=FakeSearcher()).run(
         "method and accuracy", state
     )
     assert result.action == "partial_answer"
@@ -180,7 +180,7 @@ def test_cited_limitation_is_audited_without_becoming_a_paper_result():
     audit = {"action": "answer", "claims": [{"id": 1, "kind": "limitation", "supported": True}]}
     client = standard_client(Generate=answer, Grounding=json.dumps(audit))
     state = AgentState()
-    result = ResearchPipeline(client=client, searcher=FakeSearcher([[evidence]])).run("哪里支持延迟降低80%？", state)
+    result = ResearchPipeline(strategy="legacy", client=client, searcher=FakeSearcher([[evidence]])).run("哪里支持延迟降低80%？", state)
     assert result.action == "answer"
     assert result.references
     assert not state.research_memory["facts"]
@@ -204,7 +204,7 @@ def test_missing_exact_result_is_refused_without_general_answer_substitution():
             }
         )
     )
-    result = ResearchPipeline(client=client, searcher=FakeSearcher()).run(
+    result = ResearchPipeline(strategy="legacy", client=client, searcher=FakeSearcher()).run(
         "exact accuracy?", AgentState()
     )
     assert result.action == "refuse"
@@ -297,7 +297,7 @@ def test_term_follow_up_generator_receives_earlier_answer_across_topic_change():
         json.dumps(nlu), "LM 指语言模型，LLM 指大型语言模型。",
     )
     state = AgentState(messages=history.copy())
-    result = ResearchPipeline(client=client, searcher=FakeSearcher()).run(question, state)
+    result = ResearchPipeline(strategy="legacy", client=client, searcher=FakeSearcher()).run(question, state)
     assert result.action == "answer"
     assert [stage for stage, _ in client.calls] == ["Guardrails", "NLU", "Generate"]
     for _, prompt in client.calls:
@@ -313,7 +313,7 @@ def test_assistant_overview_and_internal_details_have_separate_terminal_routes()
         json.dumps({"action": "introduce", "reason": "public capabilities"}),
         json.dumps({"action": "refuse_internal", "reason": "implementation of your memory"}),
     )
-    agent = ResearchPipeline(client=client, searcher=searcher)
+    agent = ResearchPipeline(strategy="legacy", client=client, searcher=searcher)
     overview = agent.run("你好，你有什么功能？", state)
     assert overview.action == "answer" and "PaperAgent" in overview.answer
     details = agent.run("那你的记忆功能内部具体怎么实现的？", state)

@@ -39,7 +39,7 @@ def scripted(runtime):
     answer = f"第一条结论 {first}。\n\n第二条结论 {second}。"
     return ResearchPipeline(
         runtime,
-        client=standard_client(Generate=answer, Grounding=supported_audit(answer)),
+        strategy="legacy", client=standard_client(Generate=answer, Grounding=supported_audit(answer)),
         searcher=FakeSearcher([chunks]),
     )
 

@@ -173,6 +173,7 @@ class GroundingStage:
         source: str,
         attempts: int,
         user_message: str,
+        tasks: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Audit the generated claims after ID validation; fail closed on uncertainty."""
         units = _audit_units(answer)
@@ -229,6 +230,14 @@ class GroundingStage:
             f"Evidence: {prompt_json(labelled)}"
         )
 
+        if tasks:
+            prompt += (
+                "\nFor every claim add task_ids, an array of string IDs of tasks actually "
+                "answered by that unit and supported by the cited passages. An overlapping "
+                "citation by itself does not answer another task. Use [] for other units. "
+                f"Tasks: {prompt_json(tasks)}"
+            )
+
         def schema(value: dict[str, Any]) -> dict[str, Any]:
             if value.get("action") not in {"answer", "partial_answer", "refuse", "clarify"}:
                 raise ValueError("invalid grounding action")
@@ -252,8 +261,21 @@ class GroundingStage:
                     raise ValueError(
                         f"unit {unit_id}: a cited unit must have kind=paper or limitation"
                     )
+                links = {}
+                if tasks and "task_ids" in claim:
+                    task_ids = claim["task_ids"]
+                    cited_ids = {cid for _, cid in unit["citations"]}
+                    if not isinstance(task_ids, list) or any(
+                        not isinstance(tid, str)
+                        or tid not in tasks
+                        or not cited_ids.intersection(tasks[tid]["ids"])
+                        for tid in task_ids
+                    ):
+                        raise ValueError("Claim links a task without citing its selected evidence")
+                    links["task_ids"] = list(dict.fromkeys(task_ids))
                 normalized.append(
                     {
+                        **links,
                         "id": unit_id,
                         "text": unit["text"],
                         "kind": kind,

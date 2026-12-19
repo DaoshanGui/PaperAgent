@@ -18,7 +18,7 @@ def fingerprint(value) -> str:
 def experiment_identity(config: RetrievalConfig, model: dict, *, root: Path = PROJECT_ROOT) -> str:
     """Include source, data, dependency pins and actual index bytes, not just labels."""
     paths = set(root.glob('*.py'))
-    for directory in ('pipeline', 'retrieval', 'corpus', 'eval'):
+    for directory in ('pipeline', 'retrieval', 'corpus', 'eval', 'domain'):
         paths.update((root / directory).glob('*.py'))
     paths.update((root / 'eval' / 'data').glob('*.jsonl'))
     paths.update(root.glob('requirements*.txt'))

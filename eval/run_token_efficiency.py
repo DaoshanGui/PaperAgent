@@ -44,7 +44,7 @@ def digest(value):
 
 def source_digest(root):
     files = list(root.glob('*.py'))
-    for name in ('pipeline', 'retrieval', 'corpus'):
+    for name in ('pipeline', 'retrieval', 'corpus', 'domain'):
         files.extend((root / name).glob('*.py'))
     return digest({str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)})
 
@@ -102,12 +102,12 @@ def prepare(output, baseline_ref, model, reuse_baseline=None, suite='pilot'):
             # pytest suites or copy unrelated project documents.
             members = [m for m in contents.getmembers()
                        if (len(Path(m.name).parts) == 1 and m.name.endswith('.py'))
-                       or Path(m.name).parts[0] in {'pipeline', 'retrieval', 'corpus'}]
+                       or Path(m.name).parts[0] in {'pipeline', 'retrieval', 'corpus', 'domain'}]
             contents.extractall(baseline, members=members, filter='data')
     optimized = output / 'sources/optimized'
     shutil.copytree(baseline, optimized)
     # Snapshot Python changes only. Never copy .env, private chats, caches or model weights.
-    for folder in ('', 'pipeline', 'retrieval', 'corpus'):
+    for folder in ('', 'pipeline', 'retrieval', 'corpus', 'domain'):
         for path in (optimized / folder).glob('*.py'):
             path.unlink()
         for path in (ROOT / folder).glob('*.py'):
@@ -117,7 +117,7 @@ def prepare(output, baseline_ref, model, reuse_baseline=None, suite='pilot'):
     fixture = build_fixture(ROOT, suite)
     dump(output / 'fixture.json', fixture)
     manifest = {'created_at': datetime.now(timezone.utc).isoformat(), 'suite': suite,
-                'baseline_commit': commit, 'model': model, 'temperature': 0, 'thinking': False,
+                'baseline_commit': commit, 'evidence_strategy': 'legacy', 'model': model, 'temperature': 0, 'thinking': False,
                 'max_tokens': 8192, 'memory_mode': 'compressed', 'turns_per_arm': len(fixture['rows']),
                 'fixture_sha256': digest(fixture),
                 'sources': {arm: source_digest(output / 'sources' / arm) for arm in ('baseline', 'optimized')},
@@ -186,6 +186,8 @@ def worker(output, arm, workers=3):
         raise ValueError('Model API key is not configured')
     config['retrieval'] = {'corpus_dir': str(snapshot / 'corpus')}
     config['online_enabled'] = False
+    # This frozen-evidence experiment compares historical completion-only snapshots.
+    config['evidence_strategy'] = 'legacy'
     dialogues = defaultdict(list)
     for row in fixture['rows']:
         dialogues[row['dialogue']].append(row)
@@ -194,7 +196,8 @@ def worker(output, arm, workers=3):
     def run_dialogue(rows):
         client = NativeProviderClient(config)
         searcher = FrozenSearcher(fixture)
-        pipeline = ResearchPipeline(config, client=client, searcher=searcher)
+        build = getattr(ResearchPipeline, 'build', ResearchPipeline)
+        pipeline = build(config, client=client, searcher=searcher)
         state = AgentState(memory_mode='compressed')
         try:
             for row in rows:

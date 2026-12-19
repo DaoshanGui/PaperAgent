@@ -24,7 +24,7 @@ def test_audited_spaced_citation_reaches_memory(citation, repair):
         Grounding=supported_audit(claim),
     )
     state = AgentState(memory_mode="on")
-    result = ResearchPipeline(client=client, searcher=FakeSearcher()).run(
+    result = ResearchPipeline(strategy="legacy", client=client, searcher=FakeSearcher()).run(
         "Explain", state
     )
     assert result.trace.status == "ok"

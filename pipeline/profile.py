@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from domain.errors import InvalidData
 from pipeline.prompt_context import prompt_json
@@ -35,7 +35,7 @@ class ProfileTurn:
     def local_only(self):
         return not self.remaining and bool(self.changes or self.read)
 
-    def apply(self, store):
+    def apply(self, store: Any) -> tuple[dict[str, str], str, str]:
         """Return current values, the trace receipt, and any local chat reply."""
         try:
             snapshot = store.update_profile(self.changes) if self.changes else store.profile()
@@ -148,7 +148,7 @@ def parse_profile_turn(message: str) -> ProfileTurn:
     return turn
 
 
-def requested_focus(profile, question, changes=()):
+def requested_focus(profile: dict[str, str], question: str, changes: list[Change] | tuple[Change, ...] = ()) -> dict[str, str]:
     """Only expose the subject the reader refers to in this turn."""
     focus = {}
     if re.search(r"我的(?:当前)?研究方向|\bmy research (?:direction|focus|area)\b", question, re.I):

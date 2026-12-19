@@ -12,7 +12,7 @@ from tests.support import EVIDENCE, FakeSearcher, standard_client
 
 def test_distinguish_failed_model_call_from_normal_action():
     pipeline = ResearchPipeline(
-        client=standard_client(Generate=RuntimeError("offline")), searcher=FakeSearcher()
+        strategy="legacy", client=standard_client(Generate=RuntimeError("offline")), searcher=FakeSearcher()
     )
     turn = pipeline.execute(UserRequest.from_mapping({"question": "Explain"}), AgentState())
     assert turn.status is ExecutionStatus.DEGRADED and turn.action == "refuse"

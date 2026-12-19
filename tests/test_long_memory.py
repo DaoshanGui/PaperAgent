@@ -126,7 +126,7 @@ def test_saved_dialogues_retain_the_original_claim_and_sources_at_every_probe(
             answer = f"{ref['support_quote']} [{ref['paper_id']}{separator}{ref['chunk_id']}]"
             client = standard_client(Generate=answer, Grounding=supported_audit(answer))
             pipeline = ResearchPipeline(
-                client=client, searcher=FakeSearcher([[evidence]])
+                strategy="legacy", client=client, searcher=FakeSearcher([[evidence]])
             )
             result = pipeline.run(row["query"], state)
             assert result.trace.status == "ok", row["id"]
@@ -302,7 +302,7 @@ def test_e2e_runs_real_pipeline_with_evaluation_only_memory_switch(variant):
     result = run_dialogue(
         build()[:16],
         variant=variant,
-        suite="e2e",
+        suite="e2e", strategy="legacy",
         client=client,
         judge=Client(),
         retrieval=RetrievalConfig(),
@@ -325,7 +325,7 @@ def test_degraded_probe_blocks_dependent_history_and_is_not_judged():
 
     probe = next(row for row in build() if row["probe"])
     result = run_dialogue(
-        [probe, build()[-1]], variant="on", suite="e2e",
+        [probe, build()[-1]], variant="on", suite="e2e", strategy="legacy",
         client=standard_client(Reflect=["bad", "bad"]), judge=Client(),
         retrieval=RetrievalConfig(), searcher=FakeSearcher(),
     )

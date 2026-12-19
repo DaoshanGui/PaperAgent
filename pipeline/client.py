@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from pipeline.prompt_context import prompt_json
@@ -10,10 +10,19 @@ from pipeline.usage import estimate_text_tokens
 from providers import AssistantTurn, TextChunk, stream
 
 
+def stage_system(stage: str) -> str:
+    return (
+        "You are one stage inside a research-paper QA pipeline. "
+        f"Execute only the {stage.strip()} contract in the user message. "
+        "Never use tools. Follow the stage knowledge policy. Never invent paper evidence or citations."
+    )
+
+
 class NativeProviderClient:
     """Expose the repository's streaming Provider as a stage completion client."""
 
-    def __init__(self, config: Mapping[str, Any]):
+    def __init__(self, config: Mapping[str, Any], *, transport: Callable[..., Any] | None = None):
+        self.transport = transport
         self.config = dict(config)
         model = self.config.get("model")
         if not isinstance(model, str) or not model.strip():
@@ -35,11 +44,7 @@ class NativeProviderClient:
             raise ValueError("prompt must be a non-empty string")
 
         completed: AssistantTurn | None = None
-        system = (
-            "You are one stage inside a research-paper QA pipeline. "
-            f"Execute only the {stage.strip()} contract in the user message. "
-            "Never use tools. Follow the stage knowledge policy. Never invent paper evidence or citations."
-        )
+        system = stage_system(stage)
         if stage == "Generate":
             self._emit("progress", message="正在生成回答")
             self._emit("answer_start")
@@ -63,7 +68,7 @@ class NativeProviderClient:
                 "estimated_input_tokens": estimate_text_tokens(prompt), "status": "error"}
         self.usage_calls.append(call)
         completed = None
-        for event in stream(**request):
+        for event in (self.transport or stream)(**request):
             if isinstance(event, AssistantTurn):
                 completed = event
                 if event.usage_reported:

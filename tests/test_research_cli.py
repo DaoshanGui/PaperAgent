@@ -211,7 +211,7 @@ def test_mock_provider_repl_runs_pipeline_without_double_counting_tokens(
     client = ScriptedClient()
 
     state = repl(
-        {"model": "mock", "max_tokens": 1000, "research_mode": True},
+        {"model": "mock", "max_tokens": 1000, "research_mode": True, "evidence_strategy": "legacy"},
         initial_prompt="请解释方法",
         research_client_override=client,
         research_searcher=FakeSearcher(),
@@ -271,7 +271,7 @@ def test_load_damaged_session_diagnoses_once_and_preserves_original_on_save(tmp_
     assert "private" not in json.dumps(diagnostic)
     assert state.total_input_tokens == 12 and state.messages == history
 
-    result = ResearchPipeline(client=standard_client(), searcher=FakeSearcher()).run(
+    result = ResearchPipeline(strategy="legacy", client=standard_client(), searcher=FakeSearcher()).run(
         "Explain", state
     )
     assert result.trace.stages[-1].meta["recovered_from_invalid_state"]

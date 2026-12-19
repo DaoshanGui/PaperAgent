@@ -20,12 +20,11 @@ def execution_record(trace: TurnTrace) -> dict[str, Any]:
         and s.output.get("source") in {"evidence_loop", "evidence_error"}
         for s in stages
     ):
-        strategy = "LocalEvidenceLoop"
+        strategy = "PlannedEvidenceLoop" if trace.strategy == "planned" else "LocalEvidenceLoop"
     elif any("attempt" in s.meta for s in retrievals):
         strategy = "EvidenceRefiner"
     elif any(
-        isinstance(s.input, Mapping) and s.input.get("mode") == "catalogue"
-        for s in retrievals
+        isinstance(s.input, Mapping) and s.input.get("mode") == "catalogue" for s in retrievals
     ):
         strategy = "catalogue"
     elif retrievals:
@@ -42,21 +41,41 @@ def execution_record(trace: TurnTrace) -> dict[str, Any]:
     else:
         status = "ok"
 
+    planned = trace.strategy == "planned"
+    actual = {
+        "tools": "LocalEvidenceLoop",
+        "planned": "PlannedEvidenceLoop",
+        "legacy": "EvidenceRefiner",
+    }
+    mismatch = trace.strategy is not None and (
+        trace.strategy not in actual
+        or (strategy not in {"none", "catalogue"} and strategy != actual[trace.strategy])
+        or (planned and tools and not (trace.plan and trace.plan.get("tasks")))
+    )
+    if mismatch:
+        status = "failed"
+    generation = next(
+        (s.output for s in stages if s.stage == "Generate" and isinstance(s.output, Mapping)), {}
+    )
     record = {
         "status": status,
         "trace_status": trace.status,
+        "configured_strategy": trace.strategy,
         "evidence_strategy": strategy,
+        "tool_call_count": len(tools),
+        "successful_tool_calls": sum(s.status == "ok" for s in tools),
+        "grounding_passed": generation.get("grounding_validation", {}).get("valid"),
+        "citation_valid": generation.get("citation_validation", {}).get("valid"),
         "retrieval_attempts": len(tools or retrievals),
         "tool_calls": [s.meta.get("tool") for s in tools],
     }
-    if errors or degraded:
+    if mismatch:
+        record["error"] = "Configured and observed evidence strategies differ"
+    elif errors or degraded:
         stage = (errors or degraded)[0]
         output = stage.output if isinstance(stage.output, dict) else {}
         reason = (
-            stage.error
-            or output.get("generation_error")
-            or output.get("reason")
-            or stage.status
+            stage.error or output.get("generation_error") or output.get("reason") or stage.status
         )
         record["error"] = f"{stage.stage}: {reason}"
     elif status != "ok":
@@ -82,8 +101,7 @@ def checked_prediction(row: Mapping[str, Any]) -> Mapping[str, Any]:
             or calls != row["retrieval_attempts"]
             or not row["expected_action"]
             or not row["predicted_action"]
-            or row["answer_or_refusal_ok"]
-            != (row["predicted_action"] == row["expected_action"])
+            or row["answer_or_refusal_ok"] != (row["predicted_action"] == row["expected_action"])
             or row["evidence_strategy"] != "EvidenceRefiner"
             or any(row.get(key) != value for key, value in execution.items())
         ):

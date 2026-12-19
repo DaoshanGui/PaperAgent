@@ -50,8 +50,11 @@ class GenerateStage:
 
     client: CompletionClient | None
     max_evidence_chars: int = 2400
+    auditor: GroundingStage | None = None
 
     def __post_init__(self) -> None:
+        if self.auditor is None and self.client is not None:
+            self.auditor = GroundingStage(self.client)
         if (
             not isinstance(self.max_evidence_chars, int)
             or isinstance(self.max_evidence_chars, bool)
@@ -295,15 +298,17 @@ class GenerateStage:
             answer = _complete_generation(self.client, prompt, 1)
         except StageCompletionError as error:
             return _generation_failure(str(error), attempts=1)
+        assert self.auditor is not None
         validation = validate_citations(answer, selected_evidence)
         if validation["valid"]:
-            return GroundingStage(self.client).run(
+            return self.auditor.run(
                 answer,
                 labelled,
                 validation,
                 source="model",
                 attempts=1,
                 user_message=user_message,
+                tasks=reflect.get("task_evidence"),
             )
 
         repair_prompt = (
@@ -334,11 +339,12 @@ class GenerateStage:
                 attempts=2,
                 validation=repaired_validation,
             )
-        return GroundingStage(self.client).run(
+        return self.auditor.run(
             repaired,
             labelled,
             repaired_validation,
             source="model_repair",
             attempts=2,
             user_message=user_message,
+            tasks=reflect.get("task_evidence"),
         )

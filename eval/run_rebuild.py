@@ -20,6 +20,7 @@ from eval.checkpoints import experiment_identity, fingerprint, prepare_run
 from eval.datasets import read_jsonl, validate_datasets, write_jsonl
 from eval.execution import checked_prediction
 from eval.metrics import pipeline_success
+from eval.tool_cache import collect_turn, evidence_turn
 from eval.run_evaluation import (
     MEMORY_MODES,
     RETRIEVAL_MODES,
@@ -58,6 +59,21 @@ class CachedClient(NativeProviderClient):
         self.directory = directory
         directory.mkdir(parents=True, exist_ok=True)
 
+    def metered_stream(self, stage, **request):
+        invoke = super().metered_stream
+        if stage != "Evidence":
+            yield from invoke(stage, **request)
+            return
+        turn, usage, cached = evidence_turn(
+            self.directory, MODEL_CONFIG, request,
+            lambda: collect_turn(invoke(stage, **request), self.usage_calls),
+        )
+        if cached:
+            self.usage_calls.append({**usage, "cached": True})
+            self.input_tokens += usage["input_tokens"] or 0
+            self.output_tokens += usage["output_tokens"] or 0
+        yield turn
+
     def complete(self, stage, prompt):
         key = hashlib.sha256(
             json.dumps([MODEL_CONFIG, stage, prompt], ensure_ascii=False).encode()
@@ -65,13 +81,14 @@ class CachedClient(NativeProviderClient):
         path = self.directory / f"{key}.json"
         if path.exists():
             value = json.loads(path.read_text())
+            self.usage_calls.append({**value["usage"], "cached": True})
             self.input_tokens += value["input_tokens"]
             self.output_tokens += value["output_tokens"]
             return value["text"]
         before = _token_snapshot(self)
         text = super().complete(stage, prompt)
         path.write_text(
-            json.dumps({"text": text, **_token_delta(self, before)}, ensure_ascii=False)
+            json.dumps({"text": text, "usage": self.usage_calls[-1], **_token_delta(self, before)}, ensure_ascii=False)
         )
         return text
 
@@ -98,25 +115,35 @@ class CachedSearcher:
                 self.cache[key] = self.base.rerank_candidates(query, candidates, top_k)
             return [dict(x) for x in self.cache[key]]
 
-    def search(self, query, top_k=10, mode="hybrid_rerank"):
-        candidates = self.candidates(
-            query, mode="dense" if mode == "dense" else "hybrid"
-        )
-        return (
-            self.rerank_candidates(query, candidates, top_k)
-            if mode == "hybrid_rerank"
-            else candidates[:top_k]
-        )
+    @property
+    def chunks(self):
+        with self.lock:
+            return self.base.chunks
+
+    @property
+    def config(self):
+        return self.base.config
+
+    def passages(self, chunk_id, context=0):
+        with self.lock:
+            return self.base.passages(chunk_id, context)
+
+    def search(self, query, top_k=10, mode="hybrid_rerank", **kwargs):
+        key = ("search", query, top_k, mode, fingerprint(kwargs))
+        with self.lock:
+            if key not in self.cache:
+                self.cache[key] = self.base.search(query, top_k, mode=mode, **kwargs)
+            return [dict(row) for row in self.cache[key]]
 
     def catalogue(self, excluded_titles):
         with self.lock:
             return self.base.catalogue(excluded_titles)
 
 
-def execute_unit(unit, output, config, searcher, e_by_source, experiment_id=None):
+def execute_unit(unit, output, config, searcher, e_by_source, experiment_id=None, strategy="tools"):
     name, kind, rows, mode = unit
-    experiment_id = experiment_id or experiment_identity(config, MODEL_CONFIG)
-    unit_id = fingerprint([experiment_id, unit, e_by_source])
+    experiment_id = experiment_id or experiment_identity(config, {**MODEL_CONFIG, "strategy": strategy})
+    unit_id = fingerprint([experiment_id, strategy, unit, e_by_source])
     target = output / "checkpoints" / f"{name}.json"
     if target.exists():
         checkpoint = json.loads(target.read_text())
@@ -144,6 +171,7 @@ def execute_unit(unit, output, config, searcher, e_by_source, experiment_id=None
             searcher,
             _runtime_config(MODEL_CONFIG, config),
             e_by_source,
+            strategy=strategy,
         )
     elif kind == "retrieval":
         row = rows[0]
@@ -208,6 +236,7 @@ def main(argv=None) -> int:
         choices=["components", "retrieval", "reflect", "pipeline", "all"],
         default="all",
     )
+    parser.add_argument("--strategy", choices=("tools", "legacy", "planned"), default="tools")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--cache-dir", type=Path, default=Path(".cache/models"))
@@ -221,7 +250,7 @@ def main(argv=None) -> int:
     config = RetrievalConfig(cache_dir=args.cache_dir, batch_size=8, device=args.device)
     if args.suite != "components":
         require_index(config)
-    experiment_id = experiment_identity(config, MODEL_CONFIG)
+    experiment_id = experiment_identity(config, {**MODEL_CONFIG, "strategy": args.strategy})
     prepare_run(args.output_dir, experiment_id)
     searcher = CachedSearcher(config) if args.suite != "components" else None
     datasets = {
@@ -276,6 +305,7 @@ def main(argv=None) -> int:
                 searcher,
                 e_by_source,
                 experiment_id,
+                args.strategy,
             ): u[0]
             for u in units
         }
@@ -347,6 +377,7 @@ def main(argv=None) -> int:
         "suite": args.suite,
         "timestamp": datetime.now(UTC).isoformat(),
         "model": MODEL_CONFIG,
+        "evidence_strategy": args.strategy,
         "dataset_stats": stats,
         "dataset_provenance": "model-assisted; verbatim spans checked; human review pending",
         "retrieval_config": config.to_dict(),

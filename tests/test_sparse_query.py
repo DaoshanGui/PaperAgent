@@ -118,7 +118,7 @@ def test_pipeline_passes_nlu_english_query_without_changing_answer_query():
         'constraints': [], 'comparison_targets': [],
     }))
     state = AgentState()
-    result = ResearchPipeline(client=client, searcher=Searcher()).run(semantic, state)
+    result = ResearchPipeline(strategy="legacy", client=client, searcher=Searcher()).run(semantic, state)
     assert result.action == 'answer'
     assert seen == [(semantic, english)]
     generate = next(s for s in result.trace.stages if s.stage == 'Generate')

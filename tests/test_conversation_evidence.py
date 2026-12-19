@@ -140,7 +140,7 @@ def test_synthetic_evidence_followups_preserve_targets(layout, memory_mode):
     case = scenario(layout, LAYOUTS.index(layout) + 10)
     model = ContextCheckingModel(case)
     state = AgentState(messages=case["history"].copy(), memory_mode=memory_mode)
-    result = ResearchPipeline(client=model, searcher=FakeSearcher([case["records"]])).run(case["question"], state)
+    result = ResearchPipeline(strategy="legacy", client=model, searcher=FakeSearcher([case["records"]])).run(case["question"], state)
     assert result.action == "answer"
     assert result.trace.status == "ok"
     assert {r["paper_id"] for r in result.references} == {r["paper_id"] for r in case["targets"]}
@@ -172,7 +172,7 @@ def test_synthetic_evidence_boundaries(variant):
         batches = [[], []]
     model = ContextCheckingModel(case)
     state = AgentState(messages=case["history"].copy())
-    result = ResearchPipeline(client=model, searcher=FakeSearcher(batches)).run(case["question"], state)
+    result = ResearchPipeline(strategy="legacy", client=model, searcher=FakeSearcher(batches)).run(case["question"], state)
     assert result.action == expected
     if expected in {"refuse", "clarify"}:
         assert result.references == []
@@ -195,7 +195,7 @@ def test_web_restored_evidence_followup_keeps_private_context_out_of_response(tm
     def factory(config):
         model = ContextCheckingModel(case)
         models.append(model)
-        return ResearchPipeline(config, client=model, searcher=FakeSearcher([case["records"]]))
+        return ResearchPipeline(config, strategy="legacy", client=model, searcher=FakeSearcher([case["records"]]))
 
     config = {"model": "deepseek-flash", "retrieval": {"corpus_dir": str(tmp_path / "corpus")}}
     root = tmp_path / "data"
@@ -232,7 +232,7 @@ def test_follow_up_recalls_old_paper_claim_without_sending_unrelated_memory():
     ])
     model = ContextCheckingModel(case)
     state = AgentState(messages=case['history'].copy(), research_memory=memory.to_dict(), memory_mode='on')
-    result = ResearchPipeline(client=model, searcher=FakeSearcher([case['records']])).run(case['question'], state)
+    result = ResearchPipeline(strategy="legacy", client=model, searcher=FakeSearcher([case['records']])).run(case['question'], state)
     assert result.action == 'answer'
     assert first['text'] in result.answer
     contexts = [json_field(prompt, 'Conversation context') for stage, prompt in model.calls

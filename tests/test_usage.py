@@ -27,7 +27,7 @@ def test_repair_calls_count_once_and_turn_totals_do_not_accumulate_twice(monkeyp
         yield AssistantTurn(text, [], inputs, outputs_count)
     monkeypatch.setattr('pipeline.client.stream', stream)
     client = NativeProviderClient({'model': 'deepseek-flash'})
-    pipeline = ResearchPipeline({'retrieval': {'corpus_dir': str(tmp_path)}}, client=client)
+    pipeline = ResearchPipeline({'retrieval': {'corpus_dir': str(tmp_path)}}, strategy="legacy", client=client)
     state = AgentState()
     for _ in range(2):
         usage = pipeline.run('RAG 是什么？', state).usage
@@ -133,7 +133,7 @@ def test_legacy_sessions_keep_totals_without_inventing_call_counts():
 
 def test_web_can_read_and_continue_a_session_with_an_unknown_memory_version(tmp_path):
     def factory(cfg):
-        return ResearchPipeline(cfg, client=standard_client(), searcher=FakeSearcher())
+        return ResearchPipeline(cfg, strategy="legacy", client=standard_client(), searcher=FakeSearcher())
 
     config = {"retrieval": {"corpus_dir": str(tmp_path / "corpus")}}
     app = create_app(config, tmp_path / "data", pipeline_factory=factory)

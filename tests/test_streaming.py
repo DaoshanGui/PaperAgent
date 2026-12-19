@@ -99,7 +99,7 @@ def test_repair_resets_stream_and_audit_rejection_replaces_draft(monkeypatch, tm
         live.publish(event)
         snapshots.append((event['type'], live.snapshot()))
     pipeline = ResearchPipeline({'retrieval': {'corpus_dir': str(tmp_path)}},
-        client=NativeProviderClient({'model': 'deepseek-flash'}), searcher=FakeSearcher())
+        strategy="legacy", client=NativeProviderClient({'model': 'deepseek-flash'}), searcher=FakeSearcher())
     pipeline.set_event_handler(observe)
     result = pipeline.run('Explain the method', AgentState())
     starts = [value for kind, value in snapshots if kind == 'answer_start']
@@ -137,7 +137,7 @@ def test_web_pending_answer_is_visible_before_job_finishes_and_failure_closes_st
     monkeypatch.setattr('pipeline.client.stream', stream)
     config = {'model': 'deepseek-flash', 'retrieval': {'corpus_dir': str(tmp_path / 'corpus')}}
     def factory(runtime):
-        return ResearchPipeline(runtime, client=NativeProviderClient(runtime), searcher=FakeSearcher())
+        return ResearchPipeline(runtime, strategy="legacy", client=NativeProviderClient(runtime), searcher=FakeSearcher())
     app = create_app(config, tmp_path / 'workspace', pipeline_factory=factory)
     with TestClient(app, headers=WEB_HEADERS) as client:
         sid = client.post('/api/sessions').json()['id']
@@ -172,7 +172,7 @@ def test_online_acknowledgement_precedes_search_and_counts_follow_actual_import(
     observations = []
 
     def factory(runtime):
-        pipeline = ResearchPipeline(runtime, client=model(importing=True), searcher=FakeSearcher())
+        pipeline = ResearchPipeline(runtime, strategy="legacy", client=model(importing=True), searcher=FakeSearcher())
         set_handler = pipeline.set_event_handler
         def observe(handler):
             def publish(event):
@@ -226,7 +226,7 @@ def test_online_acknowledgement_precedes_search_and_counts_follow_actual_import(
 
 
 def test_offline_mode_does_not_announce_or_perform_online_search(tmp_path):
-    pipeline = ResearchPipeline({'retrieval': {'corpus_dir': str(tmp_path)}}, client=model())
+    pipeline = ResearchPipeline({'retrieval': {'corpus_dir': str(tmp_path)}}, strategy="legacy", client=model())
     events = []
     pipeline.set_event_handler(events.append)
     result = pipeline.run('去网上找两篇论文', AgentState())

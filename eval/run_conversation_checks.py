@@ -111,7 +111,7 @@ def main(argv=None):
         config.update(model=args.model, retrieval=asdict(retrieval))
         for case in cases:
             try:
-                pipeline = ResearchPipeline.with_native_provider(config)
+                pipeline = ResearchPipeline.build(config)
                 result = pipeline.run(case["question"], AgentState(messages=case["history"].copy(), memory_mode="on"))
                 errors = check_result(case, result)
                 execution = execution_record(result.trace)

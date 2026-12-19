@@ -351,3 +351,46 @@ class EvidenceRefiner:
             reflection=reflection,
             attempts=attempts,
         )
+
+    @staticmethod
+    def _mark_refinement_degradation(trace: TurnTrace, start: int) -> None:
+        for stage in trace.stages[start:]:
+            if (
+                stage.status == "ok"
+                and isinstance(stage.output, Mapping)
+                and stage.output.get("source") == "safe_fallback"
+            ):
+                stage.status = "degraded"
+
+    @staticmethod
+    def _finish_failed_refinement_trace(
+        trace: TurnTrace,
+        start: int,
+        result: EvidenceRefinementResult,
+    ) -> None:
+        if not result.attempts or result.attempts[-1].status != "error":
+            return
+        attempt = result.attempts[-1]
+        present = {
+            stage.stage
+            for stage in trace.stages[start:]
+            if stage.meta.get("attempt") == attempt.attempt
+        }
+        reason = attempt.error or "evidence refinement failed"
+        for name in ("Retrieve", "Rerank", "Reflect"):
+            if name not in present:
+                trace.skip(name, reason).meta["attempt"] = attempt.attempt
+
+    def collect(
+        self,
+        trace: TurnTrace,
+        query: str,
+        sparse_query: str | None = None,
+        *,
+        context: Mapping[str, Any] | None = None,
+    ) -> EvidenceRefinementResult:
+        start = len(trace.stages)
+        result = self.run(query, trace=trace, sparse_query=sparse_query, context=context)
+        self._finish_failed_refinement_trace(trace, start, result)
+        self._mark_refinement_degradation(trace, start)
+        return result

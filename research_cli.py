@@ -178,6 +178,15 @@ def cmd_trace(args: str, state: Any, _config: Mapping[str, Any]) -> bool:
         return True
     print(f"轮次：{payload['turn_index']}  状态：{payload['status']}")
     print(f"问题：{payload['user_message']}")
+    if payload.get("strategy"):
+        print(f"本轮取证策略为 {payload['strategy']}")
+    if plan := payload.get("plan"):
+        budget = plan["budget"]
+        print(f"工具调用 {budget['tool_calls']}/{budget['max_tool_calls']} 次，模型调用 {budget['model_calls']}/{budget['max_model_calls']} 次")
+        for task in plan["tasks"]:
+            print(f"任务 {task['id']}  {task['target']} {task['question']}  获取 {len(task['acquired'])} 段，通过核验 {len(task['verified'])} 段")
+        for gap in plan["gaps"]:
+            print(f"仍缺少证据  {gap}")
     for number, stage in enumerate(payload["stages"], start=1):
         print(f"{number}. {stage['stage']}：{stage['status']}（{stage['duration_ms']:.0f} ms）")
         output = stage.get("output")

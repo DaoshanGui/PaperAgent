@@ -14,6 +14,7 @@ class LiveJob:
         self._started = monotonic()
         self._revision = 0
         self._answer = ""
+        self._answer_state = "pending"
         self._acknowledgement = ""
         self._progress = []
         self._finished = False
@@ -21,11 +22,16 @@ class LiveJob:
     def publish(self, event):
         with self._lock:
             kind = event["type"]
+            if self._finished or (self._answer_state == "final" and kind in {"answer_start", "answer_delta"}):
+                return
             if kind == "answer_start":
+                self._answer_state = "draft"
                 self._answer = ""
             elif kind == "answer_delta":
+                self._answer_state = "draft"
                 self._answer += event["text"]
             elif kind == "answer_replace":
+                self._answer_state = "final"
                 self._answer = event["text"]
             elif kind == "acknowledgement":
                 self._acknowledgement = event["text"]
@@ -40,6 +46,9 @@ class LiveJob:
 
     def finish(self):
         with self._lock:
+            if self._answer_state == "draft":
+                self._answer_state = "interrupted"
+                self._answer = ""
             self._finished = True
             self._revision += 1
 
@@ -48,7 +57,7 @@ class LiveJob:
             if self._revision == after:
                 return None
             text = self._answer
-            value = {"revision": self._revision, "acknowledgement": self._acknowledgement,
+            value = {"answer_state": self._answer_state, "revision": self._revision, "acknowledgement": self._acknowledgement,
                      "progress": list(self._progress), "finished": self._finished}
         # Render at delivery time, outside the lock, rather than once per model token.
         value["answer_html"] = streaming_answer_html(text)

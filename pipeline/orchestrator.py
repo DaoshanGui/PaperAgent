@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from domain.contracts import CompletionClient, EventSink, RetrievalService
 from domain.errors import InvalidData
 from domain.models import Citation, EvidenceChunk, ExecutionStatus, TurnResult, UserRequest
+from pipeline.budget import BudgetedClient, TurnBudget
 from pipeline.citations import bind_answer, render_references
 from pipeline.client import NativeProviderClient
-from pipeline.discovery import select_papers
-from pipeline.evidence import EvidenceRefinementResult
+from pipeline.discovery import CatalogueSearch
+from pipeline.evidence import EvidenceRefinementResult, EvidenceStrategy
+from pipeline.evidence_loop import LocalEvidenceLoop
 from pipeline.generation import GenerateStage
 from pipeline.memory import ResearchMemory, restore_session_memory
 from pipeline.memory_stage import MemoryStage
+from pipeline.planning import ResearchPlan
 from pipeline.profile import generation_guidance
 from pipeline.prompt_context import question_context
 from pipeline.refinement import EvidenceRefiner, RerankStage, RetrieveStage
@@ -27,7 +30,7 @@ from pipeline.understanding import GuardrailsStage, NLUStage
 from pipeline.usage import summarize_usage
 from retrieval.config import RetrievalConfig
 from retrieval.hybrid_search import HybridSearcher
-from retrieval.literature import ArxivSearch, paper_key
+from retrieval.literature import ArxivSearch
 
 if TYPE_CHECKING:
     from agent import AgentState
@@ -136,30 +139,41 @@ class ResearchPipeline:
         searcher: RetrievalService | None = None,
         literature: Any | None = None,
         paper_importer: Callable | None = None,
+        strategy: str | None = None,
     ):
         self.runtime_config = dict(config or {}) if isinstance(config, Mapping) else {}
         self.config = (
             config if isinstance(config, RetrievalConfig) else RetrievalConfig.from_mapping(config)
         )
+        chosen = (
+            self.runtime_config.get("evidence_strategy", "tools") if strategy is None else strategy
+        )
+        self.strategy = EvidenceStrategy(chosen)
         self.client = client
+        self.budget = None
+        if self.strategy is EvidenceStrategy.PLANNED:
+            self.budget = TurnBudget(self.runtime_config.get("agent_budget", {}))
+            client = BudgetedClient(client, self.budget)
+        self.stage_client = client
         self.online_enabled = self.runtime_config.get("online_enabled", False) is True
         self.literature = literature or ArxivSearch()
         self.paper_importer = paper_importer
         self.profile_store = None
         self.searcher = searcher if searcher is not None else HybridSearcher(self.config)
-        retrieve = RetrieveStage(self.searcher)
-        rerank = RerankStage(self.searcher)
-        reflect = ReflectStage(client)
         self.guardrails = GuardrailsStage(client)
-        self.nlu = NLUStage(client)
-        self.refiner = EvidenceRefiner(
-            retrieve,
-            rerank,
-            reflect,
-            top_k=self.config.result_top_k,
-            max_second_retrievals=self.config.max_second_retrievals,
-        )
+        self.nlu = NLUStage(client, planning=self.budget is not None)
+        self.refiner = None
         self.evidence_loop = None
+        if self.strategy is EvidenceStrategy.LEGACY:
+            self.refiner = EvidenceRefiner(
+                RetrieveStage(self.searcher),
+                RerankStage(self.searcher),
+                ReflectStage(client),
+                top_k=self.config.result_top_k,
+                max_second_retrievals=self.config.max_second_retrievals,
+            )
+        else:
+            self.evidence_loop = LocalEvidenceLoop(self.searcher, client)
         self.generate = GenerateStage(client)
         self.memory_stage = MemoryStage(client)
         self.on_event = None
@@ -167,7 +181,8 @@ class ResearchPipeline:
     def set_event_handler(self, handler: EventSink) -> None:
         """Send public progress and answer deltas to an optional UI subscriber."""
         self.on_event = handler
-        self.refiner.on_event = handler
+        if self.refiner:
+            self.refiner.on_event = handler
         if isinstance(self.client, NativeProviderClient):
             self.client.on_event = handler
 
@@ -189,19 +204,16 @@ class ResearchPipeline:
             self.on_event({"type": kind, **data})
 
     @classmethod
-    def with_native_provider(
-        cls,
-        config: Mapping[str, Any],
-        *,
-        searcher: Any | None = None,
-    ) -> ResearchPipeline:
-        """Build the production pipeline against the inherited Provider registry."""
-        from pipeline.evidence_loop import LocalEvidenceLoop
+    def build(cls, config, *, client=None, searcher=None, strategy=None):
+        """Common composition point for Web, CLI and evaluation. Injection never picks a strategy."""
+        if client is None:
+            client = NativeProviderClient(config)
+        return cls(config, client=client, searcher=searcher, strategy=strategy)
 
-        client = NativeProviderClient(config)
-        pipeline = cls(config, client=client, searcher=searcher)
-        pipeline.evidence_loop = LocalEvidenceLoop(pipeline.searcher, client)
-        return pipeline
+    @classmethod
+    def with_native_provider(cls, config, *, searcher=None) -> ResearchPipeline:
+        """Compatibility alias for callers that supply only provider configuration."""
+        return cls.build(config, searcher=searcher)
 
     def _execute(
         self,
@@ -256,125 +268,27 @@ class ResearchPipeline:
         )
         return output
 
-    @staticmethod
-    def _mark_refinement_degradation(trace: TurnTrace, start: int) -> None:
-        for stage in trace.stages[start:]:
-            if (
-                stage.status == "ok"
-                and isinstance(stage.output, Mapping)
-                and stage.output.get("source") == "safe_fallback"
-            ):
-                stage.status = "degraded"
-
-    @staticmethod
-    def _finish_failed_refinement_trace(
-        trace: TurnTrace,
-        start: int,
-        result: EvidenceRefinementResult,
-    ) -> None:
-        if not result.attempts or result.attempts[-1].status != "error":
-            return
-        attempt = result.attempts[-1]
-        present = {
-            stage.stage
-            for stage in trace.stages[start:]
-            if stage.meta.get("attempt") == attempt.attempt
-        }
-        reason = attempt.error or "evidence refinement failed"
-        for name in ("Retrieve", "Rerank", "Reflect"):
-            if name not in present:
-                trace.skip(name, reason).meta["attempt"] = attempt.attempt
-
-    def _refine(
-        self,
-        trace: TurnTrace,
-        query: str,
-        sparse_query: str | None = None,
-        *,
-        context: Mapping[str, Any] | None = None,
-    ) -> EvidenceRefinementResult:
-        start = len(trace.stages)
-        result = self.refiner.run(query, trace=trace, sparse_query=sparse_query, context=context)
-        self._finish_failed_refinement_trace(trace, start, result)
-        self._mark_refinement_degradation(trace, start)
-        return result
-
     def execute(self, request: UserRequest, state: AgentState) -> TurnResult:
         if request.online_enabled != self.online_enabled:
             raise InvalidData("Request and pipeline online settings differ")
         return self.run(request.text, state).as_turn()
 
-    def _catalogue(self, user_message, nlu, trace):
-        source, request = nlu["effective_source"], nlu["request"]
-        where = {"local": "本地论文库", "web": "arXiv", "both": "本地论文库和 arXiv"}[source]
-        count = request.get("result_count")
-        target = f"{count} 篇相关论文" if count else "相关论文"
-        plan = f"我会先在{where}查找，按标题和摘要筛选{target}"
-        plan += (
-            "，再下载原文并加入论文库。" if request.get("import_requested") else "，然后列出结果。"
-        )
-        self._emit("acknowledgement", text=plan)
-        catalogue = self._execute(
-            trace,
-            "Retrieve",
-            {
-                "query": nlu["standalone_query"],
-                "excluded_titles": nlu["excluded_titles"],
-                "mode": "catalogue",
-                "search_source": source,
-                "web_query": nlu["web_query"],
-            },
-            lambda: self._discover(nlu, source),
-            None,
-        )
-        trace.skip("Rerank", "按论文目录判断相关性，不使用段落前五名筛选")
-        if catalogue is not None:
-            self._emit("progress", message=f"找到 {len(catalogue)} 篇候选论文，正在筛选相关性")
-        reflection = self._execute(
-            trace,
-            "Reflect",
-            {"query": nlu["standalone_query"], "catalogue": catalogue},
-            lambda: select_papers(
-                self.client,
-                f"Original request: {user_message}\nResolved question (context): {nlu['standalone_query']}",
-                catalogue,
-                result_count=request.get("result_count"),
-                search_source=source,
-            ),
-            {
-                "action": "refuse",
-                "sufficient": False,
-                "reason": "论文查找失败。",
-                "source": "safe_fallback",
-            },
-        )
-        selected = {match["paper_id"] for match in reflection.get("matches", [])}
-        if reflection.get("source") == "catalogue":
-            self._emit(
-                "progress",
-                message=f"已选择 {len(selected)} 篇相关论文"
-                if selected
-                else "筛选完成，本次没有找到匹配论文",
-            )
-        evidence = [
-            chunk
-            for item in (catalogue or [])
-            if item["paper_id"] in selected
-            for chunk in item["introduction_chunks"]
-        ]
-        return catalogue, evidence, reflection
-
-    def _collect(self, nlu, context, prior_citations, trace):
+    def _collect(self, nlu, context, prior_citations, trace, plan):
         if self.evidence_loop is not None:
-            return self.evidence_loop.run(nlu, context, prior_citations, trace, self._emit)
-        return self._refine(
+            return self.evidence_loop.run(
+                nlu, context, prior_citations, trace, self._emit, plan=plan
+            )
+        assert self.refiner is not None
+        return self.refiner.collect(
             trace, nlu["standalone_query"], nlu.get("sparse_query_en"), context=context
         )
 
     def run(self, user_message: str, state: AgentState) -> PipelineResult:
         if not isinstance(user_message, str):
             raise TypeError("user_message must be a string")
-        trace = TurnTrace(state.turn_count, user_message)
+        if self.budget:
+            self.budget.reset()
+        trace = TurnTrace(state.turn_count, user_message, strategy=self.strategy.value)
         user_message, profile, focus, local_answer = resolve_profile(
             user_message, self.profile_store, trace
         )
@@ -405,21 +319,35 @@ class ResearchPipeline:
         )
         route = router.route(user_message, history, memory_context, trace, self._execute)
         nlu = route.nlu
+        plan = ResearchPlan.build(nlu, route.kind, self.budget) if self.budget else None
         evidence = []
         catalogue = None
         refinement = None
         if route.kind == "catalogue":
-            catalogue, evidence, reflection = self._catalogue(user_message, nlu, trace)
+            discovery = CatalogueSearch(
+                self.stage_client,
+                self.searcher,
+                self.literature,
+                self._emit,
+                self._execute,
+                self.budget,
+            )
+            catalogue, evidence, reflection = discovery.run(user_message, nlu, trace)
         elif route.kind == "evidence":
             context = self._question_context(user_message, history, nlu, memory_context)
-            refinement = self._collect(nlu, context, state.citations, trace)
+            refinement = self._collect(nlu, context, state.citations, trace, plan)
             evidence, reflection = refinement.evidence, refinement.reflection
         else:
             reflection = route.decision
 
         decision = EvidenceDecision(nlu, reflection, evidence, catalogue, refinement)
         generated = self._generate(turn, decision, memory_context, profile, focus)
-        return self._commit(state, turn, decision, generated)
+        return self._commit(state, turn, decision, generated, plan)
+
+    def _import(self, targets):
+        if self.budget:
+            self.budget.take_tool()
+        return self.paper_importer(targets)
 
     def _generate(self, turn, decision, memory_context, profile, focus):
         trace, user_message, history = turn.trace, turn.question, turn.history
@@ -452,8 +380,6 @@ class ResearchPipeline:
             ),
             generated_fallback,
         )
-        self._emit("answer_replace", text=generated["answer"])
-
         if (
             self.online_enabled
             and nlu.get("request", {}).get("import_requested")
@@ -466,11 +392,10 @@ class ResearchPipeline:
                 trace,
                 "Import",
                 {"titles": [p["title"] for p in targets]},
-                lambda: self.paper_importer(targets),
+                lambda: self._import(targets),
                 {"message": "自动导入未完成，请查看终端日志。", "status": "error"},
             )
             generated["answer"] += "\n\n" + imported["message"]
-            self._emit("answer_replace", text=generated["answer"])
             if imported.get("status") == "error":
                 trace.stages[-1].status = "error"
 
@@ -482,14 +407,37 @@ class ResearchPipeline:
         turn: PreparedTurn,
         decision: EvidenceDecision,
         generated: dict[str, Any],
+        plan: ResearchPlan | None,
     ) -> PipelineResult:
         trace, user_message, history = turn.trace, turn.question, turn.history
         nlu, evidence = decision.nlu, decision.evidence
         memory, memory_error = turn.memory, turn.memory_error
         token_before, usage_start = turn.token_before, turn.usage_start
         final_action = "refuse" if generated.get("fallback") else decision.reflection["action"]
-        reflection = {**decision.reflection, "action": final_action}
         grounding = bind_answer(generated["answer"], generated.get("grounding_validation"))
+        if plan:
+            plan.verify(grounding)
+            rejection = None
+            if plan.budget.stopped_by:
+                rejection = "本轮已达到执行预算，未能完成证据核验。"
+                generated["fallback"] = True
+            elif plan.tasks and final_action in {"answer", "partial_answer"}:
+                if not any(t.verified for t in plan.tasks):
+                    rejection = "现有论文原文不足以支持所问结论。"
+                elif (
+                    plan.gaps()
+                    or generated.get("grounding_validation", {}).get("action") == "partial_answer"
+                ):
+                    final_action = "partial_answer"
+            if rejection:
+                final_action = "refuse"
+                generated.update(answer=rejection, citations=[])
+                grounding = bind_answer(rejection)
+            if plan.gaps():
+                note = "\n\n尚未获得充分支持的问题包括" + "、".join(plan.gaps()) + "。"
+                generated["answer"] += note
+                grounding = replace(grounding, body=grounding.body + note)
+        reflection = {**decision.reflection, "action": final_action}
         memory_value = self._execute(
             trace,
             "Memory",
@@ -542,12 +490,24 @@ class ResearchPipeline:
         state.total_output_tokens += max(
             0, int(getattr(self.client, "output_tokens", 0) or 0) - token_before[1]
         )
+        if plan:
+            trace.plan = plan.receipt()
+            if plan.budget.stopped_by:
+                trace.record(
+                    "Budget",
+                    {},
+                    plan.budget.receipt(),
+                    0,
+                    status="degraded",
+                    error=f"Reached {plan.budget.stopped_by}",
+                )
         final_status = (
             "degraded"
             if any(stage.status not in {"ok", "skipped"} for stage in trace.stages)
             else "ok"
         )
         trace.finish(final_status)
+        self._emit("answer_replace", text=generated["answer"])
         state.turn_traces.append(trace)
         return PipelineResult(
             answer=display_answer,
@@ -562,25 +522,3 @@ class ResearchPipeline:
             if hasattr(self.client, "usage_calls")
             else None,
         )
-
-    def _discover(self, nlu, source):
-        papers = []
-        if source in {"local", "both"}:
-            self._emit("progress", message="正在检索本地论文目录")
-            papers.extend(
-                {
-                    **p,
-                    "origin": "local",
-                    "introduction_chunks": [
-                        {**chunk, "origin": "local"} for chunk in p["introduction_chunks"]
-                    ],
-                }
-                for p in self.searcher.catalogue(nlu["excluded_titles"])
-            )
-        if source in {"web", "both"}:
-            self._emit("progress", message="正在连接 arXiv 并检索论文")
-            papers.extend(self.literature.search(nlu["web_query"], nlu["excluded_titles"]))
-        unique = {}
-        for paper in papers:
-            unique.setdefault(paper_key(paper["title"]), paper)
-        return list(unique.values())

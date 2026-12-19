@@ -17,7 +17,7 @@ from web.profile import WINDOW
 
 def workspace(path, model=None):
     config = {"model": "deepseek-flash", "retrieval": {"corpus_dir": str(path / "corpus")}}
-    factory = (lambda cfg: ResearchPipeline(cfg, client=model, searcher=FakeSearcher())) if model is not None else None
+    factory = (lambda cfg: ResearchPipeline(cfg, strategy="legacy", client=model, searcher=FakeSearcher())) if model is not None else None
     return TestClient(create_app(config, path / "data", pipeline_factory=factory), headers=WEB_HEADERS)
 
 

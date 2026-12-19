@@ -271,6 +271,7 @@ class NLUStage:
 
     client: CompletionClient | None
     max_history_messages: int = 6
+    planning: bool = False
 
     def __post_init__(self) -> None:
         if self.max_history_messages < 0:
@@ -406,6 +407,14 @@ class NLUStage:
             + f"User: {message}"
         )
 
+        if self.planning:
+            prompt = (
+                "For paper comparisons list the requested paper names in comparison_targets. "
+                "When multiple independent facts are requested, optionally return subquestions "
+                "as a list of exact phrases from the current user message. Do not split a simple question.\n"
+                + prompt
+            )
+
         def validate(value: dict[str, Any]) -> dict[str, Any]:
             if (
                 online_enabled
@@ -413,7 +422,14 @@ class NLUStage:
                 and value.get("request_type") == "paper_discovery"
             ):
                 value["web_query"] = _required_string(value.get("web_query"), "web_query")
-            return _validate_nlu_traceability(_nlu_schema(value), source_context)
+            parsed = _validate_nlu_traceability(_nlu_schema(value), source_context)
+            if self.planning and "subquestions" in value:
+                parts = _string_list(value["subquestions"], "subquestions")
+                if any(part not in message for part in parts):
+                    raise ValueError("subquestions must be copied from the user request")
+                if len(parts) > 1:
+                    parsed["subquestions"] = parts
+            return parsed
 
         try:
             value, attempts = structured_completion(self.client, "NLU", prompt, validate)

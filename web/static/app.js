@@ -233,7 +233,9 @@ function renderTurn(turn) {
     answer.hidden = true;
     // Announce step changes rather than re-reading the entire answer for every token.
     answer.setAttribute('aria-live', 'off');
-    article.append(acknowledgement, progress, answer);
+    const draft = el('small', 'draft-label', '生成中 · 草稿尚未核验');
+    draft.hidden = true;
+    article.append(acknowledgement, progress, draft, answer);
   } else if (turn.status === 'error') {
     article.append(el('p', 'error', turn.error));
   } else {
@@ -301,6 +303,7 @@ function showLiveSnapshot(id, value) {
     }));
   }
   if (answer.innerHTML !== value.answer_html) answer.innerHTML = value.answer_html;
+  article.querySelector('.draft-label').hidden = value.answer_state !== 'draft' || !value.answer_html;
   answer.hidden = !value.answer_html;
   if (atBottom) conversation.scrollTop = conversation.scrollHeight;
 }

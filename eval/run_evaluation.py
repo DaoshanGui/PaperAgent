@@ -8,6 +8,7 @@ import hashlib
 import json
 import platform
 import sys
+import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
@@ -43,7 +44,7 @@ from eval.metrics import (
 from pipeline.client import NativeProviderClient
 from pipeline.memory import ResearchMemory
 from pipeline.orchestrator import ResearchPipeline
-from pipeline.stages import GuardrailsStage, NLUStage, guardrail_intent
+from pipeline.understanding import GuardrailsStage, NLUStage, guardrail_intent
 from providers import detect_provider
 from retrieval.config import RetrievalConfig
 from retrieval.hybrid_search import HybridSearcher
@@ -304,8 +305,17 @@ def _pipeline_checks(
         "answer": result.answer,
         "trace": result.trace.to_dict(),
         "expected_action": expected_action,
+        "model_calls": (result.usage or {}).get("call_count"),
         **execution,
     }
+
+
+def evaluate_turn(row, pipeline, state):
+    """Measure the same request boundary for the E set, memory runs and paired comparisons."""
+    started = time.perf_counter()
+    result = pipeline.run(row["query"], state)
+    elapsed = (time.perf_counter() - started) * 1000
+    return {**_pipeline_checks(row, result, state), "latency_ms": round(elapsed, 3)}
 
 
 def run_e2e(
@@ -317,18 +327,18 @@ def run_e2e(
     searcher: Any | None = None,
 ) -> list[dict[str, Any]]:
     runtime = _runtime_config(provider_config, retrieval)
-    pipeline = ResearchPipeline(runtime, client=client, searcher=searcher)
+    pipeline = ResearchPipeline.build(runtime, client=client, searcher=searcher)
     predictions: list[dict[str, Any]] = []
     for row in read_jsonl(Path(data_dir) / "E.jsonl"):
         state = AgentState(messages=list(row["history"]), memory_mode="compressed")
         before = _token_snapshot(client)
         try:
-            result = pipeline.run(row["query"], state)
+            checks = evaluate_turn(row, pipeline, state)
             predictions.append(
                 {
                     "id": row["id"],
                     "task": "e2e",
-                    **_pipeline_checks(row, result, state),
+                    **checks,
                     **_token_delta(client, before),
                 }
             )
@@ -409,10 +419,10 @@ def _retained_memory_items(memory: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(values))
 
 
-def run_dialogue(rows, mode, client, searcher, runtime, e_by_source):
+def run_dialogue(rows, mode, client, searcher, runtime, e_by_source, *, strategy=None):
     """A failed turn invalidates dependent history, not other dialogues."""
     state = AgentState(memory_mode=mode)
-    pipeline = ResearchPipeline(runtime, client=client, searcher=searcher)
+    pipeline = ResearchPipeline.build(runtime, client=client, searcher=searcher, strategy=strategy)
     predictions = []
     blocked_by = None
     for row in rows:
@@ -424,8 +434,7 @@ def run_dialogue(rows, mode, client, searcher, runtime, e_by_source):
             }
         else:
             try:
-                result = pipeline.run(row["query"], state)
-                checks = _pipeline_checks(row, result, state)
+                checks = evaluate_turn(row, pipeline, state)
             except Exception as exc:  # noqa: BLE001 - record exceptions not handled by the pipeline
                 checks = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
             if checks["status"] != "ok":
@@ -671,6 +680,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--model")
+    parser.add_argument("--strategy", choices=["tools", "legacy", "planned"], default="tools")
     parser.add_argument(
         "--suite",
         choices=("datasets", "retrieval", "provider", "all"),
@@ -696,6 +706,8 @@ def main(argv: list[str] | None = None) -> int:
         dataset_stats = validate_datasets(args.data_dir, retrieval.chunks_path)
     uses_provider = args.suite in {"provider", "all"}
     provider_config = load_config() if uses_provider else {}
+    if uses_provider:
+        provider_config["evidence_strategy"] = args.strategy
     if uses_provider and args.model:
         provider_config["model"] = args.model.replace(":", "/", 1)
 
@@ -724,6 +736,7 @@ def main(argv: list[str] | None = None) -> int:
         "random_seed": args.seed,
         "suite": args.suite,
         "model": provider_config.get("model"),
+        "evidence_strategy": provider_config.get("evidence_strategy"),
         "provider": detect_provider(provider_config["model"])
         if uses_provider
         else None,

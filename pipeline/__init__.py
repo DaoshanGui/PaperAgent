@@ -1,5 +1,5 @@
-"""Research QA pipeline: Guardrails → NLU → Retrieve → Rerank → Reflect → Generate → Memory.
+"""Research QA runtime shared by the web app, CLI and evaluations.
 
-AgentState stores each turn's research state; PipelineTrace records execution.
-NativeProviderClient connects semantic stages to the configured model provider.
+ResearchPipeline.build selects a tool strategy independently of provider injection.
+The stages module preserves pre-split imports for controlled experiments.
 """
