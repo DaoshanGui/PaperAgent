@@ -2,6 +2,7 @@
 
 import json
 import re
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
@@ -43,29 +44,45 @@ def public_url(value):
     return value if parsed.scheme in {"https", "http"} and parsed.netloc else ""
 
 
-def answer_html(answer, references):
+def answer_html(answer, references, citations=()):
     # The browser renders bibliography cards separately from the answer body.
     if references:
         answer = answer.rsplit("\n\n参考文献\n", 1)[0]
+    # Bind before Markdown parsing so literal numbers and hidden code tokens
+    # cannot shift the identity of any subsequent citation.
+    marker = uuid4().hex
+    markers = {}
+    for citation in reversed(citations):
+        start, end = citation.start, citation.end
+        number = f"[{citation.number}]"
+        if answer[start:end] != number:
+            continue
+        key = f"{marker}x{citation.id}x"
+        markers[key] = citation
+        answer = answer[:start] + key + answer[end:]
     md = MarkdownIt("commonmark", {"html": False}).enable("table")
     tokens = md.parse(answer)
     numbers = {str(ref["number"]) for ref in references}
+    pattern = re.compile(marker + r"x\d+x" if citations else r"\[(\d+)\]")
 
     def link_citation(match):
-        number = match[1]
+        item = markers.get(match[0])
+        number = str(item.number) if item else match[1]
         if number not in numbers:
             return match[0]
-        return f'<button class="citation" data-reference="{number}" aria-label="查看参考文献 {number}">[{number}]</button>'
+        attr = f' data-citation="{item.id}"' if item else ""
+        return f'<button class="citation" data-reference="{number}"{attr} aria-label="查看参考文献 {number}">[{number}]</button>'
 
-    # Replace only escaped text tokens, never code blocks or HTML attributes.
     def render_text(items, idx, options, env):
-        escaped = escapeHtml(items[idx].content)
-        return re.sub(r"\[(\d+)\]", link_citation, escaped)
+        return pattern.sub(link_citation, escapeHtml(items[idx].content))
 
     md.renderer.rules["text"] = render_text
     # External images can leak reading activity; show their alt text instead.
     md.renderer.rules["image"] = lambda items, idx, options, env: "[图片]"
-    return md.renderer.render(tokens, md.options, {})
+    html = md.renderer.render(tokens, md.options, {})
+    for key, item in markers.items():
+        html = html.replace(key, f"[{item.number}]")
+    return html
 
 
 def streaming_answer_html(text):

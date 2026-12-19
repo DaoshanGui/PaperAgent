@@ -37,6 +37,8 @@ class RetrievalConfig:
     result_top_k: int = 5
     max_second_retrievals: int = 1
     index_version: int = INDEX_FORMAT_VERSION
+    # Runtime exclusions apply before ranking, including catalogue and passage reads.
+    excluded_paper_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         corpus_dir = Path(self.corpus_dir).expanduser().resolve()
@@ -85,6 +87,8 @@ class RetrievalConfig:
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
+        if not self.excluded_paper_ids:
+            data.pop("excluded_paper_ids")
         for key in ("corpus_dir", "source_dir", "cache_dir"):
             if data[key] is not None:
                 path = Path(data[key]).resolve()

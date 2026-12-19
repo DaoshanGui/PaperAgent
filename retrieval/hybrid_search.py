@@ -22,7 +22,9 @@ class HybridSearcher:
     @property
     def chunks(self) -> dict[str, dict]:
         if self._chunks is None:
-            self._chunks = {chunk["chunk_id"]: chunk for chunk in load_chunks(self.config.chunks_path)}
+            excluded = set(self.config.excluded_paper_ids)
+            self._chunks = {chunk["chunk_id"]: chunk for chunk in load_chunks(self.config.chunks_path)
+                            if chunk["paper_id"] not in excluded}
         return self._chunks
 
     def reset(self) -> None:
@@ -48,12 +50,11 @@ class HybridSearcher:
 
     def _eligible_ids(self, filters: dict | None) -> set[str] | None:
         """None means unrestricted. An empty intersection must return no candidates."""
-        if not filters:
-            return None
+        filters = filters or {}
         papers = set(map(str, filters.get("paper_ids") or []))
         sections = {str(section).casefold() for section in filters.get("sections") or []}
         if not papers and not sections:
-            return None
+            return set(self.chunks) if self.config.excluded_paper_ids else None
         return {
             cid for cid, chunk in self.chunks.items()
             if (not papers or chunk["paper_id"] in papers)

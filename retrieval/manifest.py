@@ -9,6 +9,7 @@ from pathlib import Path
 from domain.errors import ExecutionError
 from retrieval.config import RetrievalConfig
 from retrieval.model_versions import MODEL_REVISIONS
+from retrieval.provenance import verify_version
 
 
 class IndexVersionError(ExecutionError):
@@ -88,6 +89,20 @@ def index_digests(config: RetrievalConfig) -> dict[str, str]:
 
 def _coverage(config: RetrievalConfig, manifest: dict, chunks: list[dict]) -> list[str]:
     """Return paper IDs only when the chunk catalogue agrees with the built index."""
+    versions = manifest.get("library_versions", {})
+    if not isinstance(versions, dict):
+        raise ValueError("invalid document version catalogue")
+    for chunk in chunks:
+        verify_version(chunk)
+        if "library_versions" in manifest:
+            entry = versions.get(chunk["paper_id"])
+            if (not isinstance(entry, dict) or not isinstance(entry.get("text"), str)
+                    or not entry.get("document") or entry["document"] != chunk.get("document_version")):
+                raise ValueError("document version does not match the indexed evidence")
+    if "metadata_sha256" in manifest:
+        with config.papers_meta_path.open("rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != manifest["metadata_sha256"]:
+                raise ValueError("paper metadata does not match the published snapshot")
     ids = [c["chunk_id"] for c in chunks]
     papers = {c["paper_id"] for c in chunks}
     if not ids or len(set(ids)) != len(ids):

@@ -4,7 +4,7 @@
 
 ### 1. 离线回归
 
-在项目根目录运行 `make check`。默认使用 `.venvs/paperagent/bin/python`，找不到时使用 `python3`。可以用 `make check PYTHON=/path/to/python` 指定已有环境。GitHub Actions 在 macOS 和 Python 3.11 上根据 `requirements.lock.txt` 安装依赖，运行同一条检查命令。检查覆盖项目语法和未定义名称、评测和测试目录的 Pyflakes 检查以及完整 pytest 测试集，无需密钥、模型权重或下载论文。
+在项目根目录运行 `make check`。默认使用 `.venvs/paperagent/bin/python`，找不到时使用 `python3`。可以用 `make check PYTHON=/path/to/python` 指定已有环境。GitHub Actions 在 macOS 和 Python 3.11 上根据 `requirements.lock.txt` 安装依赖，运行同一条检查命令。Ruff 检查全库语法和未定义名称，对评测、测试和新增核心模块执行 Pyflakes 检查。mypy 严格检查领域接口、证据定位、引用、文档和索引模块，范围见 [pyproject.toml](../pyproject.toml)。最后运行完整 pytest 测试集，无需密钥、模型权重或下载论文。
 
 改动前的提交 `2d1b5dd` 在未下载语料的工作树中有 500 项通过，1 项跳过。缺少 `corpus/chunks.jsonl` 时，220 轮 Token 评测的输入构建测试会明确跳过。统计时请把通过、跳过和已知失败分开。
 
@@ -72,6 +72,24 @@ python -m eval.run_rebuild --suite reflect --device cpu --output-dir eval/result
 3. `make check-scope` 用同一份语料和稠密模型执行[限定范围复核](../eval/verify_scope.py)。每道题先对全部段落排序，再只保留指定论文的前 5 名，逐项核对限定检索返回的段落和顺序。R 集每题检查目标论文，另对 R-001 检查其余 19 篇，合计 119 组。使用第一阶段代码 `36b5535` 时有 100 组一致，第二阶段有 119 组一致。该检查使用已知论文 ID，只衡量范围过滤和排序。
 
 网页索引的 `paper_count` 统计实际有段落的论文，`skipped_papers` 列出跳过的论文和原因。`missing_text` 表示缺正文，`no_chunks` 表示去重或分段后没有保留段落。新构建的索引会记录并核对 FAISS、向量编号和 BM25 文件摘要。已有的 v2 索引仍可读取，缺少文件摘要的旧索引只做现有语料、编号、版本与数量校验。重新构建后可获得完整的文件校验。
+
+## 第四阶段回归
+
+1. 运行 `python -m pytest tests/test_contracts.py tests/test_provenance.py tests/test_source_map.py -q`。测试在临时目录创建两页 PDF，两页包含相同的开头和不同的结论。使用固定向量和脚本问答，实际构建 FAISS 和 BM25 文件，通过 Web 接口验证位置、笔记、重建和重启。另检查 Unicode 归一化、跨页、重叠段落、旧会话、版本变化和损坏的回滚副本。
+2. 在网页复核同一论文两处 `[1]` 时，分别点击引用，核对当前高亮和对应结论。各存一条笔记，刷新后从“本篇笔记”依次打开，确认页码、摘录和结论各自一致。手工划线仍可独立保存。
+3. 运行 `make check`、`make baseline` 和 `make check-scope`。后两项需要冻结语料和本地模型，分别核对 300 份全库排名及 119 组限定范围排名。检索排名不评价生成模型是否正确概括证据。
+
+### 位置与历史数据
+
+[文档处理器](../web/documents.py)读取原文，分段时通过[位置映射](../retrieval/provenance.py)保留页码和页内字符范围。页码从 1 开始，偏移按阅读器文本的 Unicode 码点从 0 起算，范围为左闭右开 `[start, end)`。文档版本取原文件的 SHA-256，没有文件时取正文摘要。证据版本由文档版本、段落编号、段落文本和位置共同确定。
+
+回答的 `references` 按论文编号，`citations` 按每次出现记录结论和原文范围。`span` 定位到引用的证据段落，可能跨页或包含多句话。`paper` 只定位到论文。没有原件、旧索引缺少版本或无法对齐时不猜测位置。旧会话读取时保留历史内容，重建索引只影响后续问答。保存引用笔记时服务端复核回答、引用、文档版本、范围和原文摘录，删除会话后已保存的笔记仍然可读。
+
+### 索引回滚
+
+[索引管理器](../web/index_manager.py)在新目录构建，验证文件和版本后在 SQLite 事务内切换索引与论文覆盖状态。工作区保留上一份通过检查的副本。已开始的问答继续使用原索引，最后一个读取者释放后再清理。网页使用单进程工作区，启动时检查带版本的索引，原件变动或丢失的文档会暂停检索。
+
+点击“回滚索引”或提交 `POST /api/library/index/rollback` 后，后台任务会检查上一版的文件、论文覆盖和可用的文档版本。校验失败时保留当前索引。回滚后新增论文仍在库中，在下一次更新索引前可能不参与检索。旧索引受限于当时保存的校验信息，无法补验缺失的文档版本。
 
 ## 1. 检查环境和问答流程
 

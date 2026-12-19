@@ -10,6 +10,7 @@ from typing import Any
 
 from domain.contracts import CompletionClient, RetrievalService
 from domain.errors import ExecutionError, InvalidData
+from domain.models import GroundingResult
 from pipeline.citations import CITATION_PATTERN
 from pipeline.memory import ResearchMemory
 from pipeline.memory_compression import SemanticMemoryCompressor
@@ -1668,6 +1669,7 @@ class MemoryStage:
         reflect: Mapping[str, Any],
         traceable_context: Sequence[Any] = (),
         turn_number: int | None = None,
+        grounding: GroundingResult | None = None,
     ) -> dict[str, Any]:
         if not isinstance(memory, ResearchMemory):
             raise TypeError("memory must be a ResearchMemory instance")
@@ -1683,6 +1685,7 @@ class MemoryStage:
             partial_answer=reflect.get("action") == "partial_answer",
             traceable_context=traceable_context,
             generated=generated,
+            grounding=grounding,
             turn_number=turn_number,
         )
         SemanticMemoryCompressor(self.client).run(memory, turn_number=turn_number)

@@ -106,6 +106,13 @@ class Citation:
 
 
 @dataclass(frozen=True)
+class GroundingResult:
+    body: str
+    claims: tuple[Claim, ...]
+    citations: tuple[Citation, ...]
+
+
+@dataclass(frozen=True)
 class TurnResult:
     status: ExecutionStatus
     action: str

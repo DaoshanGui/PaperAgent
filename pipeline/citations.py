@@ -4,17 +4,113 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
+
+from domain.models import Citation, Claim, GroundingResult
 
 CITATION_PATTERN = re.compile(r"\[[ \t]*([^\[\]/\s]+)[ \t]*/[ \t]*([^\[\]/\s]+)[ \t]*\]")
 
 
+_GROUP = re.compile(CITATION_PATTERN.pattern + r"(?:[ \t]*" + CITATION_PATTERN.pattern + r")*")
+
+
+def _claims(answer: str, audit: Mapping[str, Any]) -> list[tuple[int, int, Claim]]:
+    """Resolve ordered audit units using original text, never model-supplied locations."""
+    records = audit.get("claims")
+    if (
+        audit.get("valid") is not True
+        or audit.get("all_claims_covered") is not True
+        or audit.get("action") not in ("answer", "partial_answer")
+        or not isinstance(records, list)
+    ):
+        return []
+    result: list[tuple[int, int, Claim]] = []
+    cursor = 0
+    for record in records:
+        if not isinstance(record, Mapping):
+            continue
+        text = record.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        start = answer.find(text, cursor)
+        if start < 0:
+            continue
+        cursor = start + len(text)
+        # Keep a compound assertion intact unless punctuation separates cited statements.
+        groups = list(_GROUP.finditer(text))
+        left = 0
+        for index, group in enumerate(groups):
+            boundary = re.match(r"\s*[.。！？!?；;]+", text[group.end() :])
+            if index == len(groups) - 1:
+                right = len(text)
+            elif boundary:
+                right = group.end() + boundary.end()
+            else:
+                continue
+            part = text[left:right].strip()
+            sources = tuple(dict.fromkeys(CITATION_PATTERN.findall(part)))
+            claim = Claim(
+                len(result) + 1,
+                part,
+                sources,
+                record.get("kind", "paper"),
+                record.get("supported") is True,
+            )
+            result.append((start + left, start + right, claim))
+            left = right
+    return result
+
+
+def bind_answer(answer: str, audit: object = None) -> GroundingResult:
+    """Keep one bibliography number per paper and one identity per clickable occurrence."""
+    regions = _claims(answer, audit) if isinstance(audit, Mapping) else []
+    citations: list[Citation] = []
+    numbers: dict[str, int] = {}
+    cursor = 0
+    body = ""
+    for group in _GROUP.finditer(answer):
+        body += answer[cursor : group.start()]
+        cursor = group.end()
+        by_paper: dict[str, list[str]] = {}
+        for paper, chunk in dict.fromkeys(CITATION_PATTERN.findall(group[0])):
+            by_paper.setdefault(paper, []).append(chunk)
+        claim = next(
+            (c for start, end, c in regions if start <= group.start() and group.end() <= end),
+            Claim(0, "", (), kind="unverified"),
+        )
+        for paper, chunks in by_paper.items():
+            number = numbers.setdefault(paper, len(numbers) + 1)
+            start = len(body)
+            body += f"[{number}]"
+            citations.append(
+                Citation(len(citations) + 1, number, paper, tuple(chunks), claim, start, len(body))
+            )
+    return GroundingResult(
+        body + answer[cursor:], tuple(c for _, _, c in regions), tuple(citations)
+    )
+
+
 def format_references(
-    answer: str, evidence: list[dict], metadata_path: Path
-) -> tuple[str, list[dict]]:
-    pairs = list(dict.fromkeys(CITATION_PATTERN.findall(answer)))
+    answer: str,
+    evidence: list[dict[str, Any]],
+    metadata_path: Path,
+) -> tuple[str, list[dict[str, Any]]]:
+    return render_references(bind_answer(answer), evidence, metadata_path)
+
+
+def render_references(
+    grounding: GroundingResult,
+    evidence: list[dict[str, Any]],
+    metadata_path: Path,
+) -> tuple[str, list[dict[str, Any]]]:
+    body = grounding.body
+    pairs = list(
+        dict.fromkeys((c.paper_id, cid) for c in grounding.citations for cid in c.chunk_ids)
+    )
     if not pairs:
-        return answer, []
+        return body, []
     by_pair = {(item["paper_id"], item["chunk_id"]): item for item in evidence}
     metadata = {}
     if metadata_path.exists():
@@ -24,7 +120,7 @@ def format_references(
             if line.strip()
             for item in [json.loads(line)]
         }
-    references: dict[str, dict] = {}
+    references: dict[str, dict[str, Any]] = {}
     for paper, chunk in pairs:
         item = by_pair[(paper, chunk)]
         if paper in references:
@@ -47,20 +143,10 @@ def format_references(
             "published": meta.get("published") or item.get("published", ""),
         }
 
-    def render_group(match: re.Match) -> str:
-        papers = dict.fromkeys(paper for paper, _ in CITATION_PATTERN.findall(match[0]))
-        return "".join(f"[{references[paper]['number']}]" for paper in papers)
-
-    group_pattern = (
-        CITATION_PATTERN.pattern + r"(?:[ \t]*" + CITATION_PATTERN.pattern + r")*"
-    )
-    body = re.sub(group_pattern, render_group, answer)
     lines = []
     for ref in references.values():
         details = "；".join(
             str(ref[k]) for k in ("title", "venue", "published", "source") if ref[k]
         )
         lines.append(f"[{ref['number']}] {details}")
-    return body.rstrip() + "\n\n参考文献\n" + "\n".join(lines), list(
-        references.values()
-    )
+    return body.rstrip() + "\n\n参考文献\n" + "\n".join(lines), list(references.values())

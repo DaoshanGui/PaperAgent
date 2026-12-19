@@ -5,9 +5,11 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable
+from itertools import groupby
 from pathlib import Path
 
 from retrieval.config import RetrievalConfig
+from retrieval.provenance import Piece, SourceMap, evidence_version
 from retrieval.corpus import load_local_corpus, normalize_text
 
 EXCLUDED_SECTIONS = {"references", "appendix", "参考文献", "附录"}
@@ -36,77 +38,81 @@ def split_into_lines_with_sections(raw_text: str) -> list[tuple[str, str]]:
     return lines
 
 
-def _window_text(text: str, chunk_size: int, overlap: int) -> Iterable[str]:
-    if len(text) <= chunk_size:
-        yield text
-        return
-    step = chunk_size - overlap
-    for start in range(0, len(text), step):
-        piece = text[start:start + chunk_size].strip()
+def _size(text: str) -> int:
+    return sum(not char.isspace() for char in text)
+
+
+def _windows(text: str, section: str, base: int, size: int, overlap: int) -> Iterable[Piece]:
+    """Advance by source characters, never by searching for a piece after splitting."""
+    previous = 0
+    for start in range(0, len(text), size - overlap):
+        base += _size(text[previous:start])
+        previous = start
+        piece = text[start:start + size].strip()
         if piece:
-            yield piece
-        if start + chunk_size >= len(text):
+            yield Piece(piece, section, ((base, base + _size(piece)),))
+        if start + size >= len(text):
             break
+
+
+def _pieces(
+    lines: list[tuple[str, str]], chunk_size: int, overlap: int, strategy: str, min_chunk_chars: int,
+) -> list[Piece]:
+    if chunk_size <= 0 or overlap < 0 or overlap >= chunk_size:
+        raise ValueError("chunk_size must be positive and overlap smaller than chunk_size")
+    if strategy not in {"sliding", "paragraph"}:
+        raise ValueError("strategy must be 'sliding' or 'paragraph'")
+
+    # Coordinates count non-whitespace symbols. Layout whitespace can change while
+    # joining lines, packing paragraphs or expanding a typographic ligature.
+    pieces: list[Piece] = []
+    end = 0
+    for name, group in groupby(lines, key=lambda item: item[1]):
+        text = "\n".join(line for line, _ in group)
+        start = end
+        end += _size(text)
+        if name.casefold() in EXCLUDED_SECTIONS:
+            continue
+        if strategy == "sliding":
+            flattened = re.sub(r"\s+", " ", text).strip()
+            pieces.extend(_windows(flattened, name, start, chunk_size, overlap))
+            continue
+        packed = ""
+        for raw in re.split(r"\n\s*\n|(?<=\.)\s*\n", text):
+            paragraph = raw.strip()
+            if not paragraph:
+                continue
+            candidate = f"{packed}\n\n{paragraph}" if packed else paragraph
+            if len(candidate) <= chunk_size:
+                packed = candidate
+                continue
+            if packed:
+                boundary = start + _size(packed)
+                pieces.append(Piece(packed, name, ((start, boundary),)))
+                start = boundary
+            if len(paragraph) > chunk_size:
+                pieces.extend(_windows(paragraph, name, start, chunk_size, overlap))
+                start += _size(paragraph)
+                packed = ""
+            else:
+                packed = paragraph
+        if packed:
+            pieces.append(Piece(packed, name, ((start, end),)))
+
+    kept: list[Piece] = []
+    for piece in pieces:
+        if len(piece.text) >= min_chunk_chars:
+            kept.append(piece)
+        elif kept and kept[-1].section == piece.section:
+            kept[-1] = kept[-1].merge(piece)
+    return kept
 
 
 def split_into_chunks(
     lines: list[tuple[str, str]], chunk_size: int = 1000, overlap: int = 200,
     strategy: str = "sliding", min_chunk_chars: int = 0,
 ) -> list[tuple[str, str]]:
-    if chunk_size <= 0 or overlap < 0 or overlap >= chunk_size:
-        raise ValueError("chunk_size must be positive and overlap smaller than chunk_size")
-    if strategy not in {"sliding", "paragraph"}:
-        raise ValueError("strategy must be 'sliding' or 'paragraph'")
-    if not lines:
-        return []
-
-    sections: list[tuple[str, str]] = []
-    section = lines[0][1]
-    buffer: list[str] = []
-    for text, current_section in lines:
-        if current_section != section and buffer:
-            sections.append(("\n".join(buffer), section))
-            buffer = []
-        section = current_section
-        buffer.append(text)
-    if buffer:
-        sections.append(("\n".join(buffer), section))
-
-    pieces: list[tuple[str, str]] = []
-    for section_text, section_name in sections:
-        if section_name.casefold() in {value.casefold() for value in EXCLUDED_SECTIONS}:
-            continue
-        if strategy == "sliding":
-            flattened = re.sub(r"\s+", " ", section_text).strip()
-            pieces.extend((piece, section_name) for piece in _window_text(flattened, chunk_size, overlap))
-            continue
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n|(?<=\.)\s*\n", section_text) if p.strip()]
-        packed = ""
-        for paragraph in paragraphs:
-            candidate = f"{packed}\n\n{paragraph}" if packed else paragraph
-            if len(candidate) <= chunk_size:
-                packed = candidate
-            else:
-                if packed:
-                    pieces.append((packed, section_name))
-                if len(paragraph) > chunk_size:
-                    pieces.extend((piece, section_name) for piece in _window_text(paragraph, chunk_size, overlap))
-                    packed = ""
-                else:
-                    packed = paragraph
-        if packed:
-            pieces.append((packed, section_name))
-
-    if min_chunk_chars <= 0:
-        return pieces
-    kept: list[tuple[str, str]] = []
-    for text, section_name in pieces:
-        if len(text) >= min_chunk_chars:
-            kept.append((text, section_name))
-        elif kept and kept[-1][1] == section_name:
-            previous, previous_section = kept[-1]
-            kept[-1] = (f"{previous} {text}".strip(), previous_section)
-    return kept
+    return [(p.text, p.section) for p in _pieces(lines, chunk_size, overlap, strategy, min_chunk_chars)]
 
 
 def stable_chunk_id(paper_id: str, chunk_index: int, section: str, text: str) -> str:
@@ -121,23 +127,26 @@ def build_chunks_for_paper(
     text = normalize_text(full_text)
     if not text:
         return []
-    pieces = split_into_chunks(
-        split_into_lines_with_sections(text), chunk_size, overlap, strategy, min_chunk_chars
-    )
+    lines = split_into_lines_with_sections(text)
+    pieces = _pieces(lines, chunk_size, overlap, strategy, min_chunk_chars)
     paper_id = str(paper_meta["paper_id"])
     source = str(paper_meta.get("source") or paper_meta.get("pdf_url") or "")
-    return [
-        {
-            "chunk_id": stable_chunk_id(paper_id, index, section, piece),
-            "paper_id": paper_id,
-            "title": str(paper_meta.get("title") or paper_id),
-            "section": section,
-            "source": source,
-            "chunk_index": index,
-            "text": piece,
+    version = paper_meta.get("_document_version")
+    pages = paper_meta.get("_reader_pages")
+    mapping = SourceMap(pages, "".join(line for line, _ in lines)) if pages and version else None
+    result = []
+    for index, piece in enumerate(pieces):
+        cid = stable_chunk_id(paper_id, index, piece.section, piece.text)
+        chunk = {
+            "chunk_id": cid, "paper_id": paper_id, "title": str(paper_meta.get("title") or paper_id),
+            "section": piece.section, "source": source, "chunk_index": index, "text": piece.text,
         }
-        for index, (piece, section) in enumerate(pieces)
-    ]
+        if version:
+            spans = mapping.spans(piece) if mapping else []
+            chunk.update(document_version=version, source_spans=[s.to_dict() for s in spans],
+                         evidence_version=evidence_version(version, cid, piece.text, spans))
+        result.append(chunk)
+    return result
 
 
 def load_chunks(path: Path) -> list[dict]:
@@ -164,11 +173,11 @@ def write_chunks(chunks: list[dict], out_path: Path) -> None:
 
 
 def build_chunks_from_source(source: Path, config: RetrievalConfig) -> tuple[list[dict], dict]:
-    report = load_local_corpus(source)
+    report = load_local_corpus(source, include_layout=True)
     config.corpus_dir.mkdir(parents=True, exist_ok=True)
     with config.papers_meta_path.open("w", encoding="utf-8") as handle:
         for document in report.documents:
-            metadata = {key: value for key, value in document.items() if key != "text"}
+            metadata = {key: value for key, value in document.items() if key not in {"text", "_reader_pages", "_document_version"}}
             handle.write(json.dumps(metadata, ensure_ascii=False, sort_keys=True) + "\n")
     chunks: list[dict] = []
     for document in report.documents:

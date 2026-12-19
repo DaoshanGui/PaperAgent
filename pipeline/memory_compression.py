@@ -155,6 +155,12 @@ class SemanticMemoryCompressor:
                 f"Inputs: {_json(prompt_inputs)}"
             )
             proposal = self._complete("MemoryCompress", prompt, report)
+            # Join physical locations in memory, outside the two model payloads.
+            spans_by_id = {f"{kind}:{item.get('id')}": item.get("source_spans", [])
+                           for kind, rows in (("fact", memory.verified_facts), ("summary", memory.summary))
+                           for item in rows}
+            for item in inputs:
+                item["source_spans"] = spans_by_id[item["id"]]
             summaries = self._validate_proposal(
                 proposal,
                 inputs,
@@ -286,6 +292,9 @@ class SemanticMemoryCompressor:
                 name: sorted({value for key in ids for value in by_id[key][name]})
                 for name in ("source_fact_ids", "source_chunk_ids", "source_paper_ids")
             }
+            spans = {_json(span): span for key in ids for span in by_id[key].get("source_spans", [])}
+            if spans:
+                sources["source_spans"] = list(spans.values())
             digest = hashlib.sha256(
                 _json([text.strip(), sources]).encode()
             ).hexdigest()[:16]

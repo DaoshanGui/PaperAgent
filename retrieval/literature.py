@@ -14,7 +14,7 @@ _lock = threading.Lock()
 _last_request = 0.0
 
 
-def arxiv_id(value):
+def arxiv_id(value: str) -> str:
     """Accept modern and legacy arXiv identifiers, optionally in canonical URLs."""
     value = re.sub(r'^https?://(?:export\.)?arxiv\.org/(?:abs|pdf)/', '', value)
     value = re.sub(r'\.pdf$', '', value)

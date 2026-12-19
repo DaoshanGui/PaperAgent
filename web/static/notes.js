@@ -52,10 +52,12 @@ export function notebook({el, api, action, refresh}) {
       item.append(el('blockquote', '', note.anchors.map(a => a.quote).join('\n')));
       if (note.claim) item.append(el('p', '', '回答结论：' + note.claim));
       if (note.comment) item.append(el('p', '', '我的批注：' + note.comment));
-      item.append(buttons('定位 · 第 ' + note.anchors[0].page + ' 页', () => {
+      if (note.stale) item.append(el('small', '', '原文版本已变化，保留原摘录。'));
+      else item.append(buttons('定位 · 第 ' + note.anchors[0].page + ' 页', () => {
         showList(false);
         return refresh(paper, note.anchors);
-      }), buttons('编辑', () => edit(note.anchors, note.claim, note)), buttons('删除', async () => {
+      }));
+      item.append(buttons('编辑', () => edit(note.anchors, note.claim, note)), buttons('删除', async () => {
         if (!confirm('删除这条论文笔记？')) return;
         const owner = paper;
         await api(path() + '/' + note.id, {method: 'DELETE'});
@@ -65,14 +67,11 @@ export function notebook({el, api, action, refresh}) {
     }));
     if (!items.length) $('note-list').append(el('li', '', '还没有笔记。选中原文后点击“划线批注”。'));
   }
-  function edit(anchors, claim = '', existing = null, choose = false) {
+  function edit(anchors, claim = '', existing = null, citation = null) {
     if (!anchors.length) return;
-    draft = {anchors, existing, choose, paper};
+    draft = {anchors, existing, citation, paper};
     $('note-paper').textContent = paper.title;
-    $('note-source').replaceChildren(...(choose ? anchors.map((a, i) =>
-      new Option('第 ' + a.page + ' 页 · ' + a.quote.slice(0, 65), String(i))) : []));
-    $('anchor-label').hidden = !choose || anchors.length === 1;
-    $('note-quote').textContent = (choose ? [anchors[0]] : anchors).map(a => a.quote).join('\n');
+    $('note-quote').textContent = anchors.map(a => a.quote).join('\n');
     $('note-claim').value = claim;
     $('claim-label').hidden = !claim;
     $('note-comment').value = existing?.comment || '';
@@ -80,13 +79,13 @@ export function notebook({el, api, action, refresh}) {
     $('note-dialog').showModal();
     $('note-comment').focus();
   }
-  $('note-source').onchange = () => { $('note-quote').textContent = draft.anchors[$('note-source').selectedIndex].quote; };
   $('cancel-note').onclick = () => $('note-dialog').close();
   $('note-form').onsubmit = action(async event => {
     event.preventDefault();
-    const {anchors, existing, choose, paper: owner} = draft;
+    const {anchors, existing, citation, paper: owner} = draft;
     const body = {claim: $('note-claim').value, comment: $('note-comment').value};
-    if (!existing) body.anchors = choose ? [anchors[$('note-source').selectedIndex]] : anchors;
+    if (!existing) body.anchors = anchors;
+    if (citation) body.citation = citation;
     $('save-note').disabled = true;
     try {
       await api(path() + (existing ? '/' + existing.id : ''), {

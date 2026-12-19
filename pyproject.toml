@@ -8,6 +8,14 @@ select = ["E9", "F63", "F7", "F82"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["domain"]
+files = ["domain", "retrieval/provenance.py", "pipeline/citations.py",
+         "web/documents.py", "web/index_manager.py", "web/citation_views.py"]
 follow_imports = "silent"
 show_error_codes = true
+
+# Legacy adapters and PyMuPDF expose untyped callables. New boundaries stay typed.
+untyped_calls_exclude = ["pymupdf", "web.pdf_reader", "web.store", "web.library_sources", "web.presentation", "web.library"]
+
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*", "pymupdf.*"]
+follow_imports = "skip"

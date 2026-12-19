@@ -83,7 +83,17 @@ def _document_from_record(record: dict, source: Path, suffix: str = "") -> dict:
     }
 
 
-def load_local_corpus(source: Path) -> CorpusLoadReport:
+def _reader_pages(path: Path, raw: str) -> list[str]:
+    if path.suffix.lower() != ".pdf":
+        return [raw]
+    import pymupdf
+    from corpus.pdf_text import _order_page_text
+
+    with pymupdf.open(path) as document:
+        return [_order_page_text(page) for page in document]
+
+
+def load_local_corpus(source: Path, *, include_layout: bool = False) -> CorpusLoadReport:
     """Load a file or directory, retaining parse failures in a structured report."""
     source = Path(source).expanduser().resolve()
     report = CorpusLoadReport()
@@ -107,6 +117,10 @@ def load_local_corpus(source: Path) -> CorpusLoadReport:
                 raw = _pdf_text(path) if path.suffix.lower() == ".pdf" else path.read_text(encoding="utf-8")
                 title = _markdown_title(raw, path.stem) if path.suffix.lower() == ".md" else path.stem
                 documents = [_document_from_record({"title": title, "text": raw}, path)]
+                if include_layout:
+                    from retrieval.provenance import document_version
+                    documents[0].update(_document_version=document_version(path, raw),
+                                        _reader_pages=_reader_pages(path, raw))
         except Exception as exc:  # noqa: BLE001 - one bad paper must not abort a batch
             report.errors.append({"source": str(path), "error": f"{type(exc).__name__}: {exc}"})
             continue

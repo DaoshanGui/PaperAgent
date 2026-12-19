@@ -10,7 +10,8 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from pipeline.citations import CITATION_PATTERN
+from domain.models import GroundingResult
+from pipeline.citations import bind_answer
 from pipeline.usage import estimate_text_tokens
 
 MEMORY_MODES = frozenset({"off", "on", "compressed"})
@@ -244,6 +245,7 @@ class ResearchMemory:
         partial_answer: bool = False,
         traceable_context: Sequence[Any] = (),
         generated: Mapping[str, Any] | None = None,
+        grounding: GroundingResult | None = None,
         turn_number: int | None = None,
     ) -> None:
         """Update from traceable NLU values and evidence actually cited by generation."""
@@ -297,7 +299,8 @@ class ResearchMemory:
             self.citations = valid_citations
         if not unresolved or partial_answer:
             self._record_claims(generated or {}, evidence_by_id, valid_citations,
-                                turn_number if turn_number is not None else self.update_count + 1)
+                                turn_number if turn_number is not None else self.update_count + 1,
+                                grounding)
         message = (user_message or "").strip()
         if unresolved and message:
             self.unresolved_questions = _unique(self.unresolved_questions + [message])
@@ -312,31 +315,31 @@ class ResearchMemory:
 
     def _record_claims(
         self, generated: Mapping[str, Any], evidence: Mapping[str, Mapping[str, Any]],
-        citations: Sequence[str], turn: int,
+        citations: Sequence[str], turn: int, grounding: GroundingResult | None,
     ) -> None:
         """Reuse the generation audit; never turn arbitrary evidence prefixes into facts."""
-        audit = generated.get("grounding_validation", {})
-        if not isinstance(audit, Mapping) or audit.get("valid") is not True:
-            return
-        if audit.get("action") not in {"answer", "partial_answer"} or audit.get("all_claims_covered") is not True:
-            return
         answer = generated.get("answer", "")
-        claims = audit.get("claims", [])
-        if not isinstance(answer, str) or not isinstance(claims, list):
+        if not isinstance(answer, str):
             return
-        for claim in claims:
-            if (not isinstance(claim, Mapping) or claim.get("supported") is not True
-                    or claim.get("kind", "paper") != "paper"):
+        # Legacy callers supply only the old answer/audit dictionaries.
+        if grounding is None:
+            grounding = bind_answer(answer, generated.get("grounding_validation"))
+        for claim in grounding.claims:
+            text, refs = claim.text, claim.sources
+            if not claim.supported or claim.kind != "paper" or text not in answer:
                 continue
-            text = claim.get("text")
-            if not isinstance(text, str) or not text.strip() or text not in answer:
-                continue
-            refs = CITATION_PATTERN.findall(text)
             if not refs or any(chunk not in citations or chunk not in evidence
                                or evidence[chunk]["paper_id"] != paper for paper, chunk in refs):
                 continue
             chunks = sorted({chunk for _, chunk in refs})
-            fact_id = "f-" + hashlib.sha256(_marker([text, chunks]).encode()).hexdigest()[:16]
+            spans = [
+                {**span, "paper_id": paper, "chunk_id": cid,
+                 "document_version": evidence[cid]["document_version"],
+                 "evidence_version": evidence[cid]["evidence_version"]}
+                for paper, cid in refs for span in evidence[cid].get("source_spans", [])
+            ]
+            identity = [text, chunks, spans] if spans else [text, chunks]
+            fact_id = "f-" + hashlib.sha256(_marker(identity).encode()).hexdigest()[:16]
             previous = next((f for f in self.verified_facts if f.get("id") == fact_id), None)
             if previous is not None:
                 previous["last_used_turn"] = turn
@@ -346,6 +349,7 @@ class ResearchMemory:
                 self.verified_facts.append({
                     "id": fact_id, "text": text, "kind": "audited_claim",
                     "source_chunk_ids": chunks,
+                    **({"source_spans": spans} if spans else {}),
                     "source_paper_ids": sorted({paper for paper, _ in refs}),
                     "created_turn": turn, "last_used_turn": turn,
                 })
@@ -476,10 +480,10 @@ class ResearchMemory:
             return {}
         active = {key: getattr(self, name) for name, key in _ACTIVE_FIELDS.items()}
         facts = [{key: value for key, value in fact.items()
-                  if key not in {"id", "created_turn", "last_used_turn"}}
+                  if key not in {"id", "created_turn", "last_used_turn", "source_spans"}}
                  for fact in self.verified_facts]
         summaries = [{key: value for key, value in item.items()
-                      if key not in {"id", "created_turn", "source_fact_ids", "input_summary_ids"}}
+                      if key not in {"id", "created_turn", "source_fact_ids", "input_summary_ids", "source_spans"}}
                      for item in self.summary]
         return deepcopy({"active": active, "facts": facts, "summary": summaries})
 

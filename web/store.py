@@ -48,6 +48,11 @@ class Store:
                     anchors TEXT NOT NULL, claim TEXT NOT NULL, comment TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS notes_by_paper ON paper_notes(paper_id);
+                CREATE TABLE IF NOT EXISTS note_sources (
+                    note_id TEXT PRIMARY KEY REFERENCES paper_notes(id) ON DELETE CASCADE,
+                    job_id TEXT NOT NULL, citation_id INTEGER NOT NULL,
+                    document_version TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS profile_fields (
                     field TEXT PRIMARY KEY, value TEXT NOT NULL, quote TEXT NOT NULL,
                     revision TEXT NOT NULL UNIQUE,
@@ -159,12 +164,17 @@ class Store:
 
     @staticmethod
     def public_job(row):
+        result = json.loads(row["result"]) if row["result"] else None
+        if isinstance(result, dict) and "citations" not in result:
+            # Legacy jobs stored merged paper locations, with no per-button ownership.
+            for ref in result.get("references", []):
+                ref["precision"] = "paper"
         return {
             "id": row["id"], "kind": row["kind"], "session_id": row["session_id"],
             "status": row["status"], "created_at": row["created_at"],
             "question": json.loads(row["input"]).get("question", ""),
             "online_enabled": json.loads(row["input"]).get("online_enabled", False),
-            "result": json.loads(row["result"]) if row["result"] else None,
+            "result": result,
             "error": row["error"],
         }
 

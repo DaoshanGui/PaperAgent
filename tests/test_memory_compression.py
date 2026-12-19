@@ -355,3 +355,16 @@ def test_pipeline_uses_shared_client_tokens_and_preserves_current_turn_when_comp
     assert report["status"] == "failed"
     assert state.total_input_tokens == client.input_tokens
     assert memory_payload(state)["last_semantic_compression"]["calls"] == 2
+
+
+def test_semantic_replacement_preserves_offsets_without_exposing_them_to_models():
+    value = memory()
+    spans = [{"page": i+1, "start": 0, "end": 10, "document_version": f"private-version-{i}"}
+             for i in range(2)]
+    for item, span in zip(value.verified_facts, spans):
+        item["source_spans"] = [span]
+    client = CompressClient()
+    assert SemanticMemoryCompressor(client).run(value)
+    assert value.summary[0]["source_spans"] == spans
+    assert "source_spans" not in json.dumps(value.context())
+    assert all("private-version" not in prompt for _, prompt in client.calls)

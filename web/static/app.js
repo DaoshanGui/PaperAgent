@@ -91,6 +91,7 @@ async function showProfile() {
 async function loadStatus() {
   const value = await api('/api/status');
   $('model-label').textContent = value.model;
+  $('rollback').hidden = !value.can_rollback;
   const states = {ready: '检索已就绪', missing: '尚未建立索引', incomplete: '索引不完整', stale: '索引需要更新', error: '索引检查失败'};
   $('corpus-status').textContent = states[value.corpus_status] || value.corpus_status;
   if (!value.api_key_ready) notify('模型问答需要 API 密钥。你可以先编辑个人档案、导入和阅读论文，再在项目 .env 中填写密钥并重启服务。');
@@ -242,15 +243,13 @@ function renderTurn(turn) {
     for (const citation of answer.querySelectorAll('[data-reference]')) {
       const ref = result.references.find(r => String(r.number) === citation.dataset.reference);
       if (!ref) continue;
-      const block = citation.closest('p,li,td,blockquote') || citation.parentElement;
-      const copy = block.cloneNode(true);
-      copy.querySelectorAll('.save-citation').forEach(button => button.remove());
-      const paragraph = copy.textContent.trim();
-      citation.onclick = action(() => openReference(ref, paragraph));
-      if (ref.has_original && ref.locations?.length) {
+      const instance = result.citations?.find(c => String(c.id) === citation.dataset.citation && c.number === ref.number);
+      const target = instance || {precision: 'paper'};
+      citation.onclick = action(() => openReference(ref, target));
+      if (ref.has_original && instance?.precision === 'span') {
         const save = el('button', 'save-citation', '存笔记');
-        save.title = '将这条结论与参考文献 ' + ref.number + ' 的原文一起保存';
-        save.onclick = action(() => openReference(ref, paragraph, true));
+        save.title = '保存这条结论和对应原文';
+        save.onclick = action(() => openReference(ref, instance, turn.id));
         citation.after(save);
       }
     }
@@ -396,7 +395,9 @@ function renderPapers() {
   $('paper-list').replaceChildren(...filtered.map((paper) => {
     const card = el('li', 'paper-card');
     const meta = el('div', 'paper-meta');
-    const indexState = paper.indexed ? '已加入检索' : paper.has_text ? '未加入检索' : '缺少正文';
+    const indexState = paper.index_status === 'stale' ? '原文已变化，暂停检索'
+      : paper.indexed ? '已加入检索' : !paper.has_text ? '缺少正文'
+      : paper.index_status === 'skipped' ? '无有效段落' : '未加入检索';
     meta.append(el('span', '', paper.format.toUpperCase() || '原文未下载'), el('span', '', indexState));
     const open = el('button', 'secondary', paper.has_original ? '阅读原文 ↗' : '查看来源 ↗');
     open.onclick = action(() => openPaper(paper));
@@ -405,9 +406,11 @@ function renderPapers() {
   }));
   if (!filtered.length) $('paper-list').append(el('li', 'empty', search ? '没有匹配的论文。' : '论文库还是空的。导入第一份文档，或按 README 下载示例论文后点击“更新检索索引”。'));
 }
-async function openReference(ref, paragraph = '', save = false) {
-  const paper = papers.find(p => p.id === ref.paper_id);
-  await openPaper(paper || {id: ref.paper_id, title: ref.title, source: ref.source, has_original: ref.has_original}, ref.pages || [], ref.locations || [], paragraph, save);
+async function openReference(ref, instance = null, jobId = null) {
+  const paper = papers.find(p => p.id === ref.paper_id) || ref;
+  const owner = {...paper, id: ref.paper_id};
+  const source = jobId ? {job_id: jobId, citation_id: instance.id} : null;
+  await openPaper(owner, [], instance?.locations || [], instance, source);
 }
 function externalLink(href, text) {
   const link = el('a', '', text);
@@ -416,7 +419,7 @@ function externalLink(href, text) {
   link.rel = 'noopener noreferrer';
   return link;
 }
-async function openPaper(paper, pages = [], locations = [], paragraph = '', save = false) {
+async function openPaper(paper, pages = [], locations = [], instance = null, source = null) {
   const request = ++readerRequest;
   hints.close();
   readerPaper = paper;
@@ -443,34 +446,20 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '', save
   const [documentData, items, profile] = await Promise.all([api(url + '/reader'), api(url + '/notes'), api('/api/profile')]);
   if (request !== readerRequest) return;
   readerPages = documentData.pages;
-  notes.display(items);
-  const saved = items.flatMap(note => note.anchors.map(a => ({page: a.page, start: a.start, end: endOf(a)})));
-  // Prefer the exact quotation next to the clicked citation over other passages.
-  const quotes = [...paragraph.matchAll(/[“「\"]([^”」\"]{20,})[”」\"]/g)].map(m => m[1]);
-  const normalized = (text) => {
-    let value = ''; const offsets = [];
-    let i = 0;
-    for (const letter of text) {
-      for (const char of letter.normalize('NFKC').toLowerCase()) {
-        if (/[\p{L}\p{N}]/u.test(char)) { value += char; for (let j = 0; j < char.length; j++) offsets.push(i); }
-      }
-      i++;
-    }
-    return {value, offsets};
-  };
-  const quotedLocations = [];
-  for (const page of documentData.pages) {
-    const source = normalized(page.text);
-    for (const quote of quotes) {
-      const value = normalized(quote).value;
-      const start = source.value.indexOf(value);
-      if (value && start >= 0) quotedLocations.push({page: page.page, start: source.offsets[start], end: source.offsets[start + value.length - 1] + 1});
-    }
+  for (const note of items) {
+    note.stale = note.document_version && note.document_version !== documentData.document_version;
   }
-  // Saving an answer must use the passages attached to that citation. A quoted
-  // phrase elsewhere in the paragraph can refer to a different paper.
-  if (!save && quotedLocations.length) locations = quotedLocations;
-  $('reader-hint').textContent = locations.length ? '已高亮引用依据，点击页码定位。' : '全文阅读；选中文字可提问。';
+  notes.display(items);
+  const saved = items.filter(note => !note.stale).flatMap(note =>
+    note.anchors.map(a => ({page: a.page, start: a.start, end: endOf(a)})));
+  const changed = instance?.document_version && instance.document_version !== documentData.document_version;
+  if (changed) {
+    locations = [];
+    source = null;
+    $('reader-hint').textContent = '原文版本已变化，仅展示当前论文。';
+  } else if (instance?.precision === 'paper') {
+    $('reader-hint').textContent = '这条引用仅定位到论文，未保留可核验的段落位置。';
+  }
   for (const page of documentData.pages) {
     const section = el('section', 'source-page');
     section.dataset.page = page.page;
@@ -533,21 +522,21 @@ async function openPaper(paper, pages = [], locations = [], paragraph = '', save
   const target = $('reader-content').querySelector('mark') || $(`source-page-${targets[0]}`);
   if (target) target.scrollIntoView({block: 'center'});
   hints.open(paper, profile);
-  if (save) {
+  if (source) {
     const pagesByNumber = new Map(readerPages.map(p => [p.page, Array.from(p.text)]));
     const anchors = locations.map(r => ({page: r.page, start: r.start,
       quote: pagesByNumber.get(r.page)?.slice(r.start, r.end).join('') || ''})).filter(a => a.quote.trim());
-    if (anchors.length) notes.edit(anchors, paragraph, null, true);
+    if (anchors.length === locations.length && anchors.length) notes.edit(anchors, instance.claim, null, source);
   }
 }
 async function loadLibraryJobs() {
   const jobs = await api('/api/library/jobs');
-  $('rebuild').disabled = jobs.some(pending);
+  $('rollback').disabled = $('rebuild').disabled = jobs.some(pending);
   const signature = JSON.stringify(jobs);
   if (signature !== librarySignature) {
     librarySignature = signature;
     $('import-jobs').replaceChildren(...jobs.slice(0, 4).map(job => {
-      const label = job.kind === 'index' ? '更新索引' : '导入文档';
+      const label = job.kind === 'index' ? '更新索引' : job.kind === 'rollback' ? '回滚索引' : '导入文档';
       const text = job.status === 'queued' ? '已排队' : job.status === 'running' ? '正在处理…' : job.error || job.result?.message;
       return el('div', 'job-note' + (job.status === 'error' ? ' error' : ''), `${label} · ${text}`);
     }));
@@ -626,6 +615,12 @@ $('upload').onchange = action(event => importFiles([...event.target.files]));
 $('dropzone').ondragover = (event) => { event.preventDefault(); $('dropzone').classList.add('drag'); };
 $('dropzone').ondragleave = () => $('dropzone').classList.remove('drag');
 $('dropzone').ondrop = action(async (event) => { event.preventDefault(); $('dropzone').classList.remove('drag'); await importFiles([...event.dataTransfer.files]); });
+$('rollback').onclick = action(async () => {
+  if (!confirm('切换到上一版检索索引？原文和笔记都会保留，新加入的论文可能暂时无法检索。')) return;
+  $('rollback').disabled = true;
+  try { await api('/api/library/index/rollback', {method: 'POST'}); }
+  finally { await loadLibraryJobs(); }
+});
 $('rebuild').onclick = action(async () => {
   $('rebuild').disabled = true;
   try { await api('/api/library/index', {method: 'POST'}); await loadLibraryJobs(); }

@@ -18,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent import AgentState
 from config import has_api_key
+from domain.models import UserRequest
 from pipeline.orchestrator import ResearchPipeline
 from pipeline.profile import parse_profile_turn
 from research_cli import corpus_payload
@@ -27,7 +28,9 @@ from web.notes import notes_router
 from web.profile import profile_router
 from web.library import Library
 from web.library_sources import UPLOAD_SUFFIXES
-from web.presentation import answer_html, public_url, readable_trace, session_metrics
+from web.citation_views import public_citations
+from web.documents import DocumentProcessor
+from web.presentation import answer_html, readable_trace, session_metrics
 from web.store import Store, dumps
 from web.streaming import LiveJob, job_events
 
@@ -64,10 +67,14 @@ class Workspace:
         try:
             self.store.update_job(job_id, "running")
             if kind == "chat":
-                self.chat(job_id, session_id, payload["question"], payload.get("online_enabled", False))
+                request = UserRequest.from_mapping(payload)
+                with self.library.indexes.reader() as config:
+                    self.chat(job_id, session_id, request, config)
                 return
             if kind == "import":
                 result = self.library.import_file(Path(payload["path"]), payload["filename"])
+            elif kind == "rollback":
+                result = self.library.rollback()
             else:
                 result = self.index_builder()
             self.store.update_job(job_id, "completed", result=result)
@@ -137,10 +144,11 @@ class Workspace:
         return {"message": "导入结果：\n\n" + "\n\n".join(f"{i}. {text}" for i, text in enumerate(reports, 1)),
                 "status": "error" if failed else "ok"}
 
-    def chat(self, job_id, session_id, question, online_enabled=False):
+    def chat(self, job_id, session_id, request, config):
+        question = request.text
         saved = self.store.session(session_id)
         state = AgentState(**json.loads(saved["state"]))
-        runtime = {**self.config, "retrieval": asdict(self.library.config), "online_enabled": online_enabled}
+        runtime = {**self.config, "retrieval": asdict(config), "online_enabled": request.online_enabled}
         pipeline = self.pipeline_factory(runtime)
         pipeline.profile_store = self.store
         pipeline.literature = self.literature
@@ -156,28 +164,9 @@ class Workspace:
                                stage.error or output.get("generation_error") or output.get("reason") or "stage incomplete")
                 if stage.stage in {"Reflect", "Generate"}:
                     display_answer = "这轮回答未能完成。请展开下方“查看回答过程”，查看失败步骤和原因。"
-        references = []
-        for ref in result.references:
-            paper_id = ref["paper_id"]
-            try:
-                if paper_id.startswith("arxiv-"):
-                    row = self.library.find_arxiv(ref["source"])
-                    if row is None:
-                        raise KeyError(paper_id)
-                    paper_id = row["id"]
-                paper = self.library.public_paper(self.library.paper(paper_id))
-                cited = [e for e in result.evidence if e["chunk_id"] in ref["chunk_ids"]]
-                pages = self.library.reference_pages(paper_id, cited)
-                locations = self.library.reference_locations(paper_id, cited) if paper["has_original"] else []
-            except KeyError:
-                paper = None
-                pages = []
-                locations = []
-            references.append({"number": ref["number"], "paper_id": paper_id,
-                               "title": ref["title"], "source": public_url(ref.get("source")),
-                               "published": ref.get("published", ""), "venue": ref.get("venue", ""),
-                               "has_original": bool(paper and paper["has_original"]), "pages": pages, "locations": locations})
-        public = {"answer_html": answer_html(display_answer, references), "references": references,
+        references, citations = public_citations(result, self.library)
+        public = {"answer_html": answer_html(display_answer, references, result.citation_instances),
+                  "references": references, "citations": citations,
                   "action": result.action, "trace": readable_trace(result.trace), "usage": result.usage}
         publish({"type": "progress", "message": "正在保存回答和引用"})
         # The model needs conversational memory, not copies of every previous search result.
@@ -226,14 +215,16 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
 
     @app.get("/api/status")
     def status():
-        health = corpus_payload({"retrieval": asdict(workspace.library.config)})
-        status = health["status"]
+        with workspace.library.indexes.reader() as current:
+            health = corpus_payload({"retrieval": asdict(current)})
+        status = "stale" if current.excluded_paper_ids else health["status"]
         if status == "stale" and not any(
             present for key, present in health["index_files"].items() if key != "manifest"
         ):
             status = "missing"
         return {"model": config["model"], "api_key_ready": has_api_key(config),
-                "corpus_status": status, "paper_count": health["paper_count"] if health["index_ready"] else 0}
+                "can_rollback": bool(workspace.store.setting("previous_index")),
+                "corpus_status": status, "paper_count": max(0, health["paper_count"] - len(current.excluded_paper_ids)) if health["index_ready"] else 0}
 
     @app.get("/api/sessions")
     def sessions():
@@ -291,7 +282,9 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
 
     @app.get("/api/papers/{paper_id}/reader")
     def reader(paper_id: str):
-        return {"pages": workspace.library.reader_pages(paper_id, layout=True)}
+        row = workspace.library.paper(paper_id)
+        return {"pages": DocumentProcessor.pages(row, layout=True),
+                "document_version": DocumentProcessor.identity(row).document_version}
 
     @app.get("/api/papers/{paper_id}/pages/{number}.png")
     def page_image(paper_id: str, number: int):
@@ -329,6 +322,10 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
             raise
         finally:
             await file.close()
+
+    @app.post("/api/library/index/rollback", status_code=202)
+    def rollback():
+        return workspace.submit("rollback", {})
 
     @app.post("/api/library/index", status_code=202)
     def rebuild():

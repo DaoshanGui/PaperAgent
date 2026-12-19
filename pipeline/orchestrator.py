@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from domain.contracts import EventSink, RetrievalService
 from domain.errors import InvalidData
 from domain.models import Citation, EvidenceChunk, ExecutionStatus, TurnResult, UserRequest
-from pipeline.citations import format_references
+from pipeline.citations import bind_answer, render_references
 from pipeline.client import NativeProviderClient
 from pipeline.discovery import select_papers
 from pipeline.memory import restore_session_memory
@@ -112,6 +112,7 @@ class PipelineResult:
             "evidence": [dict(item) for item in self.evidence],
             "trace": self.trace.to_dict(),
             "references": self.references,
+            "citation_instances": [asdict(c) for c in self.citation_instances],
             "usage": self.usage,
         }
 
@@ -487,6 +488,7 @@ class ResearchPipeline:
         final_action = "refuse" if generated.get("fallback") else reflection["action"]
         memory_reflection = {**reflection, "action": final_action}
 
+        grounding = bind_answer(generated["answer"], generated.get("grounding_validation"))
         memory_value = self._execute(
             trace,
             "Memory",
@@ -497,6 +499,7 @@ class ResearchPipeline:
                 nlu=nlu,
                 evidence=evidence,
                 generated=generated,
+                grounding=grounding,
                 reflect=memory_reflection,
                 traceable_context=history,
                 turn_number=state.turn_count + 1,
@@ -531,8 +534,8 @@ class ResearchPipeline:
         else:
             retrieval_state = {"needs_retrieval": True, **refinement.to_dict()}
 
-        display_answer, references = format_references(
-            generated["answer"], evidence, self.config.papers_meta_path,
+        display_answer, references = render_references(
+            grounding, evidence, self.config.papers_meta_path,
         )
         generated["display_answer"] = display_answer
         generated["references"] = references
@@ -572,6 +575,7 @@ class ResearchPipeline:
             evidence=evidence,
             trace=trace,
             references=references,
+            citation_instances=grounding.citations,
             usage=summarize_usage(self.client.usage_calls[usage_start:]) if hasattr(self.client, "usage_calls") else None,
         )
 

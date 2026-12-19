@@ -33,7 +33,7 @@
       <form id="composer" class="composer"><label class="sr-only" for="question">输入问题</label><textarea id="question" rows="3" maxlength="12000" placeholder="输入问题，也可以接着上一轮追问…" required></textarea><div class="composer-bottom"><label class="online-mode" title="开启后可以搜索 arXiv；要求下载并导入时才保存原文。"><input id="online-enabled" type="checkbox" role="switch"><span id="mode-label">本地模式</span></label><span id="composer-hint">Enter 发送 · Shift + Enter 换行</span><button id="send" class="primary" type="submit">发送 ↑</button></div></form>
     </section>
     <section id="library-view" class="library-view" hidden>
-      <div class="library-intro"><div><h2>让论文留在你的工作空间</h2><p>保留原始文件，在回答中查看引用，随时回到全文。</p></div><button id="rebuild" class="secondary">更新检索索引</button></div>
+      <div class="library-intro"><div><h2>让论文留在你的工作空间</h2><p>保留原始文件，在回答中查看引用，随时回到全文。</p></div><button id="rollback" class="secondary" hidden>回滚索引</button><button id="rebuild" class="secondary">更新检索索引</button></div>
       <label id="dropzone" class="dropzone" for="upload"><strong>＋ 导入文档</strong><span>选择或拖入 PDF、Markdown、TXT · 单个文件最多 50 MB</span><input id="upload" type="file" accept=".pdf,.md,.txt" multiple></label>
       <div class="library-toolbar"><h3 id="library-heading">全部文档</h3><label><span class="sr-only">按标题搜索论文</span><input id="paper-search" type="search" placeholder="按标题搜索…"></label></div>
       <div id="import-jobs" aria-live="polite"></div>
@@ -52,7 +52,6 @@
   <dialog id="note-dialog">
     <form id="note-form">
       <h2>论文笔记</h2><p id="note-paper"></p>
-      <label id="anchor-label" hidden>选择这条结论的依据<select id="note-source"></select></label>
       <blockquote id="note-quote"></blockquote>
       <label id="claim-label">回答中的结论<textarea id="note-claim" rows="3" maxlength="12000"></textarea></label>
       <label>我的批注<textarea id="note-comment" rows="3" maxlength="12000" placeholder="可留空，直接保存摘录"></textarea></label>

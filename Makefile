@@ -12,7 +12,8 @@ export MKL_NUM_THREADS = 1
 
 check:
 	$(PYTHON) -B -m ruff check --no-cache .
-	$(PYTHON) -B -m ruff check --no-cache --select F eval tests domain
+	$(PYTHON) -B -m ruff check --no-cache --select F eval tests domain retrieval/provenance.py pipeline/citations.py \
+		web/documents.py web/index_manager.py web/citation_views.py web/library.py
 	$(PYTHON) -B -m mypy --cache-dir=/dev/null
 	$(PYTHON) -B -m pytest -p no:cacheprovider -q -rsx
 
