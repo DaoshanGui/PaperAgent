@@ -1,5 +1,16 @@
 # 评测指南
 
+## 按任务查找
+
+| 目标 | 入口 | 运行条件 |
+|---|---|---|
+| 检查代码和默认排名 | [离线回归与检索基线](#第一阶段基线) | `make check` 可直接运行。`make baseline` 和 `make check-scope` 需要示例索引与模型缓存。 |
+| 核对原文或语义支持 | [证据评测](#第九阶段证据评测) | 题集检查、原文定位和已有收据复算可离线运行。新语义判定会调用付费模型。 |
+| 对比默认和可选排序 | [检索对照](#第十阶段检索对照) | 先在开发集选方案，再验证留出集。两组均可用本地模型完成排序。 |
+| 复核完整问答 | [正式 Agent 回放与在线样本](#第八阶段回归) | 回放需已有归档。真实模型问答另行计费。 |
+
+从项目根目录运行命令，先按[开发指南](development.md)准备依赖。题集、校验清单和基线摘要随代码发布。论文全文、索引、模型缓存、历史回放及在线收据保留在本地，克隆仓库后不会自动获得。
+
 ## 第一阶段基线
 
 ### 1. 离线回归
@@ -24,14 +35,25 @@
 
 ### 2. 检索排名复核
 
-按 [README](../README.md#示例论文与终端) 准备 20 篇公开示例论文、索引和两份本地模型缓存。运行 `make baseline`。它会先校验 M、I、R、B、E 及长对话数据，再用 CPU 检索并校验结果。默认缓存目录为 `.cache/models`，可用 `CACHE_DIR` 覆盖。为保留原始结果，输出目录须为新目录。下面第二条命令只读已有结果。
+按[示例论文与终端](usage.md#示例论文与终端)准备 20 篇公开示例论文和索引。建索引会加载 BGE-M3。若尚未缓存重排模型，请在联网时从项目根目录执行一次下方命令。它会加载项目指定版本的 `BAAI/bge-reranker-base`，不需要问答密钥。
+
+```bash
+python - <<'PY'
+from pathlib import Path
+from retrieval.rerank import get_reranker
+
+get_reranker(cache_dir=Path(".cache/models"))
+PY
+```
+
+`make baseline` 先校验 M、I、R、B、E 及长对话数据，再用 CPU 检索并校验排名和原文覆盖。可用 `CACHE_DIR` 覆盖缓存目录。为保留原始结果，输出目录须为新目录。下面第二条命令只读已有结果。
 
 ```bash
 make baseline OUTPUT_DIR=eval/results/cpu-run-01
 make verify-baseline OUTPUT_DIR=eval/results/cpu-run-01
 ```
 
-[冻结记录](../eval/baselines/retrieval_2d1b5dd.json)来自修改前的 `2d1b5dd`。R 集有 100 道原始查询，每题只标记一个目标段落。直接用原始查询检索，不做英文改写。Hit@K 表示目标出现在前 K 个结果中的题目比例。README 的 39.98% 衡量另一组 50 道验证题的多相关段落召回率，两者的分母和标注不同。
+[冻结记录](../eval/baselines/retrieval_2d1b5dd.json)来自修改前的 `2d1b5dd`。R 集有 100 道原始查询，每题只标记一个目标段落。直接用原始查询检索，不做英文改写。Hit@K 表示目标出现在前 K 个结果中的题目比例。[历史实验](#5-如何解读本次结果)的 Recall@5 为 39.98%，衡量 50 道验证题中多个相关段落的平均召回率。两项指标的分母和标注不同。
 
 | 检索方式 | 有效题数 | Hit@1 | Hit@5 | Hit@10 |
 |---|---:|---:|---:|---:|
@@ -428,7 +450,7 @@ python -m eval.run_token_efficiency summarize --output-dir eval/results/token-co
 
 ### 2. 复算流程
 
-使用锁定依赖、CPU 和已有模型缓存。R 走 `make baseline`，保留第一阶段逐题校验，同时用 [v1 基线](../eval/baselines/evidence_v1.json)核对前十名摘要并从正文逐项重算证据位置和汇总。复核旧版缺少来源字段的结果仍可用 `make verify-baseline`。
+使用锁定依赖、CPU 和已有模型缓存。先按[检索排名复核](#2-检索排名复核)生成 `eval/results/cpu-run-01`。`make baseline` 保留第一阶段逐题校验，同时用 [v1 基线](../eval/baselines/evidence_v1.json)核对前十名摘要并从正文逐项重算证据位置和汇总。复核旧版缺少来源字段的结果仍可用 `make verify-baseline`。
 
 [H 题集](../eval/holdout_v1/README.md)与主语料隔离。先核对版本、题目和论文分离，再准备到一个新目录。若 PDF 已在本地，去掉 `--download`。版本、PDF、分段结果和证据区间须全部通过校验。仅 `prepare --download` 会访问 arXiv。
 
@@ -486,9 +508,11 @@ python -m eval.ranking_quality score --suite holdout --corpus-dir eval/results/h
 
 把 `score` 改为 `verify` 可离线复核，保留其他参数。在第九阶段的语义判定命令中为新目录指定 `--mode evidence_rerank`，收据也要单独保存。在 `verify` 后加 `--judges 旧收据目录 新收据目录` 会验证两组收据、列出逐题增减，并分别给出全请求和双方都有有效判定的对照。原文核验独立于语义评审。
 
-正式 Agent 对照使用第八阶段的 70 题公开记录。先用 `make replay-agent` 运行默认排序，再对相同语料路径、缓存和原始记录运行下方命令。比较会核对各文件、工具协议和调用路径。旧草稿可能因候选变化而无法回放，只用有标注的 43 题统计工具是否召回指定段落。
+正式 Agent 对照使用第八阶段的 70 题公开记录。以下命令需要本地已有包含 `manifest.json`、`fixture.json` 和 `optimized/` 的回放归档，按实际位置设置 `RECORDINGS`。两次运行保持相同的语料路径、缓存和原始记录。比较会核对各文件、工具协议和调用路径。旧草稿可能因候选变化而无法回放，只用有标注的 43 题统计工具是否召回指定段落。
 
 ```bash
+RECORDINGS=eval/results/token-harness-final-20261117
+make replay-agent RECORDINGS="$RECORDINGS" OUTPUT_DIR=eval/results/default-replay
 python -m eval.ranking_replay --corpus-dir corpus --cache-dir .cache/models \
   --recordings "$RECORDINGS" --baseline eval/results/default-replay \
   --output-dir eval/results/new-replay
@@ -521,12 +545,15 @@ R 的候选配额只在开发集比较，分母固定为 100。开发时对同�
 | 30 加 10，保留概述规则 | 88 | 81 | 85 |
 | 40 加 0，保留概述规则 | 89 | 81 | 85 |
 
-后两种方案的前五名指标相同，选择 30 加 10 以保留关键词通道并减少重排量。30 加 10 的平均重排量为 32.21 段，40 加 0 为 40 段。原版是 28.8 段。计算量会随去重结果变化。开发集在前五名新增 17 次指定段落命中，失去 1 次，原文覆盖净增 16 题，未失去旧的原文命中。20 道询问贡献的题的指定段落命中从 13 到 18，其余 80 道从 52 到 63。
+后两种方案的前五名指标相同，选择 30 加 10 以保留关键词通道。每题平均重排 32.21 段，高于原版的 28.8 段，低于仅用向量召回时的 40 段。开发集在前五名新增 17 次指定段落命中，失去 1 次。完整原文新增 16 题，原有命中全部保留。询问论文贡献的 20 题中，指定段落命中从 13 题增至 18 题，其余 80 题从 52 题增至 63 题。
 
 另一条诊断复用了 2026 年 11 月 17 日的 R 英文改写和跨编码器存档。用完全相同的中英双语候选，原排序、只把重排改回原问题、再降低初排权重、再加入概述规则的前五名 ID 命中依次为 76、78、80、85 题。这是历史分数回算，和上表的单语检索条件不同。正式工具链正常提供英文改写，通常不会触发 30 加 10 的名额调整。
 
 | 首测口径 | 原策略 | 新策略 |
 |---|---:|---:|
+| R 指定段落排在首位 | 30/100 | 42/100 |
+| R 前五名命中指定段落 | 65/100 | 81/100 |
+| R 前五名原文齐全 | 69/100 | 85/100 |
 | R 完整语义支持 | 86/100 | 91/100 |
 | R 双方判定均有效的子集 | 84/97 | 90/97 |
 | H 目标论文齐全 | 27/28 | 26/28 |
