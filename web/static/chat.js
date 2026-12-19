@@ -2,7 +2,7 @@ import {$, el, notify, api, action} from './ui.js';
 import {state, pending, stablePrefix} from './state.js';
 import {watchJob, cancelButton} from './jobs.js';
 
-export function createChat({setView, openReference, profileChanged, refreshLibrary}) {
+export function createChat({setView, openReference, showProfile, profileChanged, refreshLibrary}) {
   let turns = [];
   let submitting = false;
   let changingSession = true;

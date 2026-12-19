@@ -132,6 +132,22 @@ async function inspectRestoredSession(page, requests) {
   console.log('Verified session restore, stream recovery, cancellation, delta cursor and rollback');
 }
 
+async function inspectProfileShortcut(page) {
+  await page.locator('#new-session').click();
+  await page.locator('.welcome').waitFor();
+  await page.locator('#question').fill('我的研究方向是智能体评测。');
+  await page.locator('#send').click();
+  const shortcut = page.locator('.turn .profile-shortcut');
+  await shortcut.waitFor();
+  await page.locator('#question:enabled').waitFor();
+  await page.reload();
+  await shortcut.click();
+  await page.locator('#profile-view #reading-hints:enabled').waitFor();
+  assert.equal(await page.locator('#profile-direction').inputValue(), '智能体评测');
+  assert.equal(await page.locator('#notice').isVisible(), false);
+  console.log('Verified profile update, restored conversation and profile shortcut');
+}
+
 async function main() {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_PATH || undefined,
@@ -152,6 +168,7 @@ async function main() {
     if (!measureOnly) {
       await inspectCitations(page, requests);
       await inspectRestoredSession(page, requests);
+      await inspectProfileShortcut(page);
     }
     assert.deepEqual(errors, []);
   } finally {

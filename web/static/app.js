@@ -10,7 +10,7 @@ let profileRequest = 0;
 const editor = profileEditor({api, el, action, changed: profileChanged});
 const {openPaper, openReference, hints} = createReader({setView});
 const library = createLibrary({setView, openPaper, loadStatus});
-const chat = createChat({setView, openReference, profileChanged, refreshLibrary: library.refresh});
+const chat = createChat({setView, openReference, showProfile, profileChanged, refreshLibrary: library.refresh});
 
 function setView(view) {
   state.activeView = view;
