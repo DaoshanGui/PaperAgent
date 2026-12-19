@@ -44,6 +44,7 @@ class AgentState:
     memory_mode: str = "compressed"
     # Preserve an unreadable snapshot for recovery, outside prompts and public traces.
     unreadable_research_memory: Any = field(default=None, repr=False)
+    memory_recovery: str | None = None
 
 
 @dataclass

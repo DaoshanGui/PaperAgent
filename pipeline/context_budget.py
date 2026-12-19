@@ -83,9 +83,12 @@ class ContextBudget:
             known = dict(titles or {})
             known.update({p["paper_id"]: p["title"] for p in active.get("papers", [])})
             query = query.casefold()
+            terms = set(re.findall(r"\w+", query))
             current = set(active.get("citations", []))
 
-            def priority(item: tuple[str, int, dict[str, Any]]) -> tuple[bool, bool, bool, int]:
+            def priority(
+                item: tuple[str, int, dict[str, Any]],
+            ) -> tuple[bool, int, bool, bool, int]:
                 field, i, record = item
                 named = any(
                     re.search(
@@ -96,7 +99,8 @@ class ContextBudget:
                     if name
                 )
                 cited = bool(current.intersection(record.get("source_chunk_ids", [])))
-                return named, cited, field == "facts", i
+                overlap = len(terms.intersection(re.findall(r"\w+", record["text"].casefold())))
+                return named, overlap, cited, field == "facts", i
 
             candidates = [
                 (key, i, row)
@@ -115,6 +119,13 @@ class ContextBudget:
                 selected[key] = [rows[i] for i in sorted(kept[key])]
 
         memory_tokens = tokens(selected)
+        # Reclaim unused space without skipping a longer intervening message.
+        for message in reversed(messages[-HISTORY_MESSAGES : len(messages) - len(history)]):
+            cost = tokens([message, *history])
+            if cost + memory_tokens > self.limit:
+                break
+            history.insert(0, message)
+            history_tokens = cost
         return PromptView(
             history,
             selected,

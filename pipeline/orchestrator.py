@@ -296,6 +296,19 @@ class ResearchPipeline:
             trace, nlu["standalone_query"], nlu.get("sparse_query_en"), context=context
         )
 
+    @staticmethod
+    def _record_recovery(state: AgentState, trace: TurnTrace, memory_error: str | None) -> None:
+        stage = trace.stages[-1]
+        if state.memory_recovery is not None:
+            stage.meta["snapshot_recovery"] = state.memory_recovery
+            state.memory_recovery = None
+        if memory_error is not None:
+            stage.error = f"Invalid research memory was reset: {memory_error}"
+            stage.meta["recovered_from_invalid_state"] = True
+            state.unreadable_research_memory = state.research_memory
+        if stage.status == "ok":
+            stage.status = "degraded"
+
     def run(self, user_message: str, state: AgentState) -> PipelineResult:
         if not isinstance(user_message, str):
             raise TypeError("user_message must be a string")
@@ -305,8 +318,14 @@ class ResearchPipeline:
         user_message, profile, focus, local_answer = resolve_profile(
             user_message, self.profile_store, trace
         )
+        memory, memory_error = restore_session_memory(state.research_memory, state.memory_mode)
         if local_answer is not None:
-            trace.finish("ok")
+            recovering = memory_error is not None or state.memory_recovery is not None
+            if recovering:
+                trace.record("Memory", {}, memory_diagnostics(memory.to_dict()), 0.0)
+                self._record_recovery(state, trace, memory_error)
+                state.research_memory = memory.to_dict()
+            trace.finish("degraded" if recovering else "ok")
             state.turn_count += 1
             state.turn_traces.append(trace)
             return PipelineResult(
@@ -319,7 +338,6 @@ class ResearchPipeline:
             int(getattr(self.client, "output_tokens", 0) or 0),
         )
 
-        memory, memory_error = restore_session_memory(state.research_memory, state.memory_mode)
         view = self.context_budget.select(
             state.messages,
             memory,
@@ -473,12 +491,8 @@ class ResearchPipeline:
             ),
             memory.to_dict(),
         )
-        memory_trace = trace.stages[-1]
-        if memory_error is not None:
-            if memory_trace.status == "ok":
-                memory_trace.status = "degraded"
-            memory_trace.error = f"Invalid research memory was reset: {memory_error}"
-            memory_trace.meta["recovered_from_invalid_state"] = True
+        if memory_error is not None or state.memory_recovery is not None:
+            self._record_recovery(state, trace, memory_error)
 
         display_answer, references = render_references(
             grounding,
@@ -491,10 +505,9 @@ class ResearchPipeline:
         state.semantic_state = dict(nlu)
         state.retrieval_state = decision.retrieval_state()
         state.citations = citations
-        if memory_error is not None:
-            state.unreadable_research_memory = state.research_memory
         state.research_memory = memory_value
         state.memory_mode = memory.mode
+        trace.message_ids = [len(state.messages) + 1, len(state.messages) + 2]
         state.messages.extend(
             [
                 {"role": "user", "content": user_message},

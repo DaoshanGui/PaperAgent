@@ -31,7 +31,8 @@ def session_metrics(state, turns, context_limit=DEFAULT_TOKENS):
         'context': {'estimated_tokens': history_tokens + memory_tokens,
                     'history_tokens': history_tokens, 'recent_messages': len(view.history), 'limit': context_limit,
                     'memory_tokens': memory_tokens, 'memory_mode': memory.mode,
-                    'memory_unavailable': error is not None,
+                    'memory_unavailable': error is not None, 'recovery': state.get('memory_recovery'),
+                    'omitted_facts': view.usage['omitted_facts'],
                     'memory_budget': memory.compression_token_threshold if memory.mode == 'compressed' else None},
     }
 
@@ -211,6 +212,10 @@ def readable_trace(trace):
             fields = [("记忆压缩", "已完成语义压缩" if compression.get("status") == "applied" else "本轮已更新记忆")]
             if data.get("mode") == "off":
                 summary, fields = "结构化记忆已关闭。", []
+            recovery = stage["meta"].get("snapshot_recovery")
+            if recovery:
+                fields.append(("记忆恢复", "本轮使用了上一份完整快照。最新对话仍保留。" if recovery == "previous"
+                               else "没有可读的记忆快照，已保留损坏的数据和原始对话。"))
             if stage["meta"].get("recovered_from_invalid_state"):
                 fields.append(("记忆恢复", "旧记忆无法读取，原数据已单独保留。本轮未使用旧记忆。"))
         else:

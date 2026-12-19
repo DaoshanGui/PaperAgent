@@ -7,6 +7,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from pipeline.profile import LABELS, MAX_LENGTH, ProfileInputError
+from web import session_store
+from web.migrations import migrate
 
 
 class ProfileChanged(ValueError):
@@ -22,50 +24,7 @@ class Store:
         root.mkdir(parents=True, exist_ok=True)
         self.path = root / "workspace.sqlite3"
         with self.connect() as db:
-            db.executescript("""
-                PRAGMA journal_mode=WAL;
-                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
-                CREATE TABLE IF NOT EXISTS sessions (
-                    id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-                );
-                CREATE TABLE IF NOT EXISTS jobs (
-                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, session_id TEXT,
-                    status TEXT NOT NULL DEFAULT 'queued', input TEXT NOT NULL,
-                    result TEXT, error TEXT,
-                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-                );
-                CREATE TABLE IF NOT EXISTS job_traces (
-                    job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
-                    trace TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS papers (
-                    id TEXT PRIMARY KEY, metadata TEXT NOT NULL,
-                    original TEXT, text TEXT NOT NULL, indexed INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE TABLE IF NOT EXISTS paper_notes (
-                    id TEXT PRIMARY KEY, paper_id TEXT NOT NULL REFERENCES papers(id),
-                    anchors TEXT NOT NULL, claim TEXT NOT NULL, comment TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS notes_by_paper ON paper_notes(paper_id);
-                CREATE TABLE IF NOT EXISTS note_sources (
-                    note_id TEXT PRIMARY KEY REFERENCES paper_notes(id) ON DELETE CASCADE,
-                    job_id TEXT NOT NULL, citation_id INTEGER NOT NULL,
-                    document_version TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS profile_fields (
-                    field TEXT PRIMARY KEY, value TEXT NOT NULL, quote TEXT NOT NULL,
-                    revision TEXT NOT NULL UNIQUE,
-                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-                );
-                CREATE TABLE IF NOT EXISTS reading_links (
-                    revision TEXT NOT NULL REFERENCES profile_fields(revision) ON DELETE CASCADE,
-                    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
-                    page INTEGER NOT NULL, start INTEGER NOT NULL, digest TEXT NOT NULL,
-                    model TEXT NOT NULL, result TEXT NOT NULL,
-                    PRIMARY KEY(revision,paper_id,page,start,digest,model)
-                );
-            """)
+            migrate(db)
 
     @contextmanager
     def connect(self):
@@ -80,8 +39,10 @@ class Store:
 
     def recover_jobs(self):
         with self.connect() as db:
-            db.execute("UPDATE jobs SET status='error', error=? WHERE status IN ('queued','running')",
-                       ("服务已重启，本次任务未完成。请重新提交。",))
+            db.execute(
+                "UPDATE jobs SET status='error', error=? WHERE status IN ('queued','running')",
+                ("服务已重启，本次任务未完成。请重新提交。",),
+            )
 
     def setting(self, key):
         with self.connect() as db:
@@ -90,8 +51,12 @@ class Store:
 
     def sessions(self):
         with self.connect() as db:
-            return [dict(r) for r in db.execute(
-                "SELECT id,title,created_at FROM sessions ORDER BY created_at DESC,rowid DESC")]
+            return [
+                dict(r)
+                for r in db.execute(
+                    "SELECT id,title,created_at FROM sessions ORDER BY created_at DESC,rowid DESC"
+                )
+            ]
 
     @staticmethod
     def _profile(db):
@@ -110,9 +75,13 @@ class Store:
             for change in changes:
                 if change.field not in LABELS:
                     raise ValueError("未知的档案字段。")
-                row = db.execute("SELECT value,revision FROM profile_fields WHERE field=?",
-                                 (change.field,)).fetchone()
-                if expected is not None and (row["revision"] if row else None) != expected[change.field]:
+                row = db.execute(
+                    "SELECT value,revision FROM profile_fields WHERE field=?", (change.field,)
+                ).fetchone()
+                if (
+                    expected is not None
+                    and (row["revision"] if row else None) != expected[change.field]
+                ):
                     raise ProfileChanged("这项记忆刚被修改。请核对最新内容，再保存你的改动。")
                 value = change.value.strip()
                 if change.append and row:
@@ -122,17 +91,23 @@ class Store:
                 if row and row["value"] == value:
                     continue
                 if len(value) > MAX_LENGTH:
-                    raise ProfileInputError(f"每项长期记忆最多 {MAX_LENGTH} 个字符，请在「个人档案」中精简后保存。")
+                    raise ProfileInputError(
+                        f"每项长期记忆最多 {MAX_LENGTH} 个字符，请在「个人档案」中精简后保存。"
+                    )
                 db.execute("DELETE FROM profile_fields WHERE field=?", (change.field,))
                 if value:
-                    db.execute("INSERT INTO profile_fields(field,value,quote,revision) VALUES (?,?,?,?)",
-                               (change.field, value, change.quote, uuid4().hex))
+                    db.execute(
+                        "INSERT INTO profile_fields(field,value,quote,revision) VALUES (?,?,?,?)",
+                        (change.field, value, change.quote, uuid4().hex),
+                    )
             return self._profile(db)
 
     def set_reading_hints(self, enabled):
         with self.connect() as db:
-            db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('reading_hints',?)",
-                       ("on" if enabled else "off",))
+            db.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES ('reading_hints',?)",
+                ("on" if enabled else "off",),
+            )
             return self._profile(db)
 
     def create_session(self):
@@ -141,18 +116,49 @@ class Store:
             db.execute("INSERT INTO sessions(id,title) VALUES (?,?)", tuple(session.values()))
         return session
 
-    def session(self, session_id):
-        with self.connect() as db:
-            row = db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+    @staticmethod
+    def _row(db, session_id):
+        row = db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
         if row is None:
             raise KeyError(session_id)
-        return dict(row)
+        return row
+
+    def session(self, session_id):
+        """Compatibility export. The model and Web metrics use load_session instead."""
+        with self.connect() as db:
+            db.execute("BEGIN")
+            row = self._row(db, session_id)
+            value = dict(row)
+            if row["revision"]:
+                value["state"] = dumps(session_store.read_session(db, row, recent=False).state)
+            return value
+
+    def load_session(self, session_id):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            return session_store.read_session(db, self._row(db, session_id), recent=True)
+
+    def session_header(self, session_id):
+        with self.connect() as db:
+            row = self._row(db, session_id)
+            return {"id": row["id"], "title": row["title"]}
+
+    def save_turn(self, saved, job, state, trace, public):
+        with self.connect() as db:
+            session_store.save_turn(db, saved, job, state, trace, public)
+
+    def check_session(self, session_id):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            return session_store.check_session(db, self._row(db, session_id))
 
     def add_job(self, kind, payload, session_id=None):
         job_id = uuid4().hex
         with self.connect() as db:
-            db.execute("INSERT INTO jobs(id,kind,session_id,input) VALUES (?,?,?,?)",
-                       (job_id, kind, session_id, dumps(payload)))
+            db.execute(
+                "INSERT INTO jobs(id,kind,session_id,input) VALUES (?,?,?,?)",
+                (job_id, kind, session_id, dumps(payload)),
+            )
         return job_id
 
     def job(self, job_id):
@@ -170,8 +176,11 @@ class Store:
             for ref in result.get("references", []):
                 ref["precision"] = "paper"
         return {
-            "id": row["id"], "kind": row["kind"], "session_id": row["session_id"],
-            "status": row["status"], "created_at": row["created_at"],
+            "id": row["id"],
+            "kind": row["kind"],
+            "session_id": row["session_id"],
+            "status": row["status"],
+            "created_at": row["created_at"],
             "question": json.loads(row["input"]).get("question", ""),
             "online_enabled": json.loads(row["input"]).get("online_enabled", False),
             "result": result,
@@ -181,12 +190,18 @@ class Store:
     def jobs(self, session_id=None):
         with self.connect() as db:
             if session_id:
-                rows = db.execute("SELECT * FROM jobs WHERE session_id=? ORDER BY rowid", (session_id,))
+                rows = db.execute(
+                    "SELECT * FROM jobs WHERE session_id=? ORDER BY rowid", (session_id,)
+                )
             else:
-                rows = db.execute("SELECT * FROM jobs WHERE kind!='chat' ORDER BY rowid DESC LIMIT 20")
+                rows = db.execute(
+                    "SELECT * FROM jobs WHERE kind!='chat' ORDER BY rowid DESC LIMIT 20"
+                )
             return [self.public_job(row) for row in rows]
 
     def update_job(self, job_id, status, *, result=None, error=None):
         with self.connect() as db:
-            db.execute("UPDATE jobs SET status=?,result=?,error=? WHERE id=?",
-                       (status, dumps(result) if result is not None else None, error, job_id))
+            db.execute(
+                "UPDATE jobs SET status=?,result=?,error=? WHERE id=?",
+                (status, dumps(result) if result is not None else None, error, job_id),
+            )

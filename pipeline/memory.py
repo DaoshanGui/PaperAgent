@@ -32,7 +32,8 @@ def session_memory_mode(mode: object) -> str:
 
 
 def restore_session_memory(
-    value: object, mode: object = "compressed",
+    value: object,
+    mode: object = "compressed",
 ) -> tuple[ResearchMemory, str | None]:
     """Read a private snapshot without mutating it or accepting an unknown schema."""
     mode = session_memory_mode(mode)
@@ -66,8 +67,7 @@ def _valid_evidence(evidence: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
         title = item.get("title")
         text = item.get("text")
         if not all(
-            isinstance(value, str) and value.strip()
-            for value in (chunk_id, paper_id, title, text)
+            isinstance(value, str) and value.strip() for value in (chunk_id, paper_id, title, text)
         ):
             continue
         assert isinstance(chunk_id, str)
@@ -127,19 +127,29 @@ class ResearchMemory:
         for name in (*_LIST_FIELDS, "summary"):
             if not isinstance(getattr(self, name), list):
                 raise TypeError(f"{name} must be a list")
-        for name in ("entities", "constraints", "comparison_targets",
-                     "unresolved_questions", "citations"):
+        for name in (
+            "entities",
+            "constraints",
+            "comparison_targets",
+            "unresolved_questions",
+            "citations",
+        ):
             if not all(isinstance(item, str) for item in getattr(self, name)):
                 raise TypeError(f"{name} items must be strings")
         for name in ("confirmed_papers", "verified_facts", "summary"):
             if not all(isinstance(item, dict) for item in getattr(self, name)):
                 raise TypeError(f"{name} items must be dictionaries")
         for fact in (*self.verified_facts, *self.summary):
-            if "source_spans" in fact and (not isinstance(fact["source_spans"], list) or not all(isinstance(span, dict) for span in fact["source_spans"])):
+            if "source_spans" in fact and (
+                not isinstance(fact["source_spans"], list)
+                or not all(isinstance(span, dict) for span in fact["source_spans"])
+            ):
                 raise TypeError("source_spans must be a list of objects")
             for name in ("source_chunk_ids", "source_paper_ids"):
                 sources = fact.get(name, [])
-                if not isinstance(sources, list) or not all(isinstance(item, str) for item in sources):
+                if not isinstance(sources, list) or not all(
+                    isinstance(item, str) for item in sources
+                ):
                     raise TypeError(f"{name} must be a list of strings")
 
     @classmethod
@@ -150,7 +160,11 @@ class ResearchMemory:
     ) -> ResearchMemory:
         if value is not None and not isinstance(value, Mapping):
             raise TypeError("memory value must be a mapping or None")
-        if value is not None and "schema_version" in value and (type(value["schema_version"]) is not int or value["schema_version"] not in (1, 2)):
+        if (
+            value is not None
+            and "schema_version" in value
+            and (type(value["schema_version"]) is not int or value["schema_version"] not in (1, 2))
+        ):
             raise ValueError("unsupported memory schema_version")
         payload = deepcopy(dict(value or {}))
         if payload.get("schema_version") == 1:
@@ -172,15 +186,21 @@ class ResearchMemory:
             raise ValueError("saved facts require an active memory section")
         elif isinstance(payload.get("verified_facts"), list):
             # Old excerpts are not audited answer claims. Preserve their provenance.
-            if not all(isinstance(item, Mapping) and isinstance(item.get("excerpt"), str)
-                       for item in payload["verified_facts"]):
+            if not all(
+                isinstance(item, Mapping) and isinstance(item.get("excerpt"), str)
+                for item in payload["verified_facts"]
+            ):
                 raise TypeError("legacy facts require a text excerpt")
             payload["verified_facts"] = [
-                {"id": "legacy-" + hashlib.sha256(_marker(item).encode()).hexdigest()[:16],
-                 "text": item["excerpt"], "kind": "legacy_excerpt",
-                 "source_chunk_ids": [item["chunk_id"]] if item.get("chunk_id") else [],
-                 "source_paper_ids": [item["paper_id"]] if item.get("paper_id") else [],
-                 "created_turn": None, "last_used_turn": None}
+                {
+                    "id": "legacy-" + hashlib.sha256(_marker(item).encode()).hexdigest()[:16],
+                    "text": item["excerpt"],
+                    "kind": "legacy_excerpt",
+                    "source_chunk_ids": [item["chunk_id"]] if item.get("chunk_id") else [],
+                    "source_paper_ids": [item["paper_id"]] if item.get("paper_id") else [],
+                    "created_turn": None,
+                    "last_used_turn": None,
+                }
                 for item in payload["verified_facts"]
             ]
         payload["mode"] = mode
@@ -193,18 +213,36 @@ class ResearchMemory:
         for entry in (*memory.verified_facts, *memory.summary):
             if not isinstance(entry.get("text"), str):
                 raise TypeError("saved facts and summaries require text")
+            if entry.get("kind") in ("audited_claim", "semantic_summary"):
+                fields = ["source_paper_ids", "source_chunk_ids"]
+                if entry["kind"] == "semantic_summary":
+                    fields.append("source_fact_ids")
+                for key in fields:
+                    sources = entry.get(key)
+                    if (
+                        not isinstance(sources, list)
+                        or not sources
+                        or not all(isinstance(item, str) and item.strip() for item in sources)
+                    ):
+                        raise TypeError(f"verified memory requires {key}")
         return memory
 
     def conversation(self) -> ConversationMemory:
-        return ConversationMemory(**{key: getattr(self, name) for name, key in _ACTIVE_FIELDS.items()})
+        return ConversationMemory(
+            **{key: getattr(self, name) for name, key in _ACTIVE_FIELDS.items()}
+        )
 
     def _protected_fact_indexes(self) -> set[int]:
         """Protect recent writes and facts supporting the current cited chunks."""
-        recent = set(range(max(0, len(self.verified_facts) - self.recent_fact_limit),
-                           len(self.verified_facts)))
+        recent = set(
+            range(
+                max(0, len(self.verified_facts) - self.recent_fact_limit), len(self.verified_facts)
+            )
+        )
         current = set(self.citations)
         return recent | {
-            index for index, fact in enumerate(self.verified_facts)
+            index
+            for index, fact in enumerate(self.verified_facts)
             if current.intersection(fact.get("source_chunk_ids", []))
         }
 
@@ -219,10 +257,10 @@ class ResearchMemory:
                 protected = self._protected_fact_indexes()
                 priority = [i for i in range(len(values)) if i not in protected]
                 priority += sorted(protected)
-                keep = set(priority[-self.hard_item_limit:])
+                keep = set(priority[-self.hard_item_limit :])
                 retained = [value for i, value in enumerate(values) if i in keep]
             else:
-                retained = values[-self.hard_item_limit:]
+                retained = values[-self.hard_item_limit :]
             dropped[name] = len(values) - len(retained)
             setattr(self, name, retained)
         return dropped
@@ -252,9 +290,7 @@ class ResearchMemory:
         if not isinstance(citations, Sequence) or isinstance(citations, (str, bytes)):
             raise TypeError("citations must be a sequence")
 
-        valid_evidence = _valid_evidence(
-            [item for item in evidence if isinstance(item, Mapping)]
-        )
+        valid_evidence = _valid_evidence([item for item in evidence if isinstance(item, Mapping)])
         evidence_by_id = {item["chunk_id"]: item for item in valid_evidence}
         valid_citations = _unique(
             [
@@ -267,16 +303,28 @@ class ResearchMemory:
 
         # The compatibility snapshot keeps the original v2 "active" section.
         dialogue = self.conversation().advance(
-            user_message=user_message, nlu=nlu, evidence=valid_evidence, cited=used,
-            prior=self.context(), history=traceable_context, unresolved=unresolved,
+            user_message=user_message,
+            nlu=nlu,
+            evidence=valid_evidence,
+            cited=used,
+            prior=self.context(),
+            history=traceable_context,
+            unresolved=unresolved,
         )
         for name, key in _ACTIVE_FIELDS.items():
             setattr(self, name, getattr(dialogue, key))
         if not unresolved or partial_answer:
             if claims is None:
-                claims = grounding.claims if grounding is not None else _legacy_claims(generated or {})
-            record_claims(self.verified_facts, claims, evidence_by_id, valid_citations,
-                          turn_number if turn_number is not None else self.update_count + 1)
+                claims = (
+                    grounding.claims if grounding is not None else _legacy_claims(generated or {})
+                )
+            record_claims(
+                self.verified_facts,
+                claims,
+                evidence_by_id,
+                valid_citations,
+                turn_number if turn_number is not None else self.update_count + 1,
+            )
         self.update_count += 1
         self.maybe_compress()
 
@@ -288,17 +336,25 @@ class ResearchMemory:
                 setattr(self, name, list(reversed(_unique(list(reversed(getattr(self, name)))))))
         facts: dict[str, dict[str, Any]] = {}
         for fact in self.verified_facts:
-            key = _marker({key: value for key, value in fact.items()
-                           if key not in {"id", "created_turn", "last_used_turn"}})
+            key = _marker(
+                {
+                    key: value
+                    for key, value in fact.items()
+                    if key not in {"id", "created_turn", "last_used_turn"}
+                }
+            )
             previous = facts.pop(key, None)
             merged = dict(fact)
             if previous is not None:
                 if "id" in previous:
                     merged["id"] = previous["id"]
                 for field_name, aggregate in (("created_turn", min), ("last_used_turn", max)):
-                    turns = [item.get(field_name) for item in (previous, fact)
-                             if isinstance(item.get(field_name), int)
-                             and not isinstance(item.get(field_name), bool)]
+                    turns = [
+                        item.get(field_name)
+                        for item in (previous, fact)
+                        if isinstance(item.get(field_name), int)
+                        and not isinstance(item.get(field_name), bool)
+                    ]
                     if turns:
                         merged[field_name] = aggregate(turns)
             facts[key] = merged
@@ -308,8 +364,9 @@ class ResearchMemory:
         """Run rules only over budget; always enforce the emergency storage cap."""
         if self.mode == "off":
             return False
-        run_rules = (self.mode == "compressed"
-                     and self.estimated_tokens() > self.compression_token_threshold)
+        run_rules = (
+            self.mode == "compressed" and self.estimated_tokens() > self.compression_token_threshold
+        )
         return self._apply_rules(run_rules=run_rules)
 
     def compress(self) -> bool:
@@ -345,22 +402,35 @@ class ResearchMemory:
         protected = self._protected_fact_indexes()
 
         def sourced(item: Mapping[str, Any]) -> bool:
-            return (isinstance(item.get("id"), str) and bool(item["id"])
-                    and isinstance(item.get("text"), str) and bool(item["text"].strip())
-                    and all(isinstance(item.get(key), list) and item[key]
-                            and all(isinstance(value, str) and value for value in item[key])
-                            for key in ("source_chunk_ids", "source_paper_ids")))
+            return (
+                isinstance(item.get("id"), str)
+                and bool(item["id"])
+                and isinstance(item.get("text"), str)
+                and bool(item["text"].strip())
+                and all(
+                    isinstance(item.get(key), list)
+                    and item[key]
+                    and all(isinstance(value, str) and value for value in item[key])
+                    for key in ("source_chunk_ids", "source_paper_ids")
+                )
+            )
 
-        facts = [fact for index, fact in enumerate(self.verified_facts)
-                 if index not in protected and fact.get("kind") == "audited_claim"
-                 and sourced(fact)]
+        facts = [
+            fact
+            for index, fact in enumerate(self.verified_facts)
+            if index not in protected and fact.get("kind") == "audited_claim" and sourced(fact)
+        ]
         current = set(self.citations)
-        summaries = [item for item in self.summary
-                     if item.get("kind") == "semantic_summary" and sourced(item)
-                     and not current.intersection(item["source_chunk_ids"])
-                     and isinstance(item.get("source_fact_ids"), list)
-                     and item["source_fact_ids"]
-                     and all(isinstance(value, str) and value for value in item["source_fact_ids"])]
+        summaries = [
+            item
+            for item in self.summary
+            if item.get("kind") == "semantic_summary"
+            and sourced(item)
+            and not current.intersection(item["source_chunk_ids"])
+            and isinstance(item.get("source_fact_ids"), list)
+            and item["source_fact_ids"]
+            and all(isinstance(value, str) and value for value in item["source_fact_ids"])
+        ]
         return facts, summaries
 
     def budget_status(self) -> dict[str, Any]:
@@ -397,27 +467,47 @@ class ResearchMemory:
         value = asdict(self)
         active = {key: value.pop(name) for name, key in _ACTIVE_FIELDS.items()}
         facts = value.pop("verified_facts")
-        return {"schema_version": 2, **value, "active": active, "facts": facts,
-                "budget": self.budget_status()}
+        return {
+            "schema_version": 2,
+            **value,
+            "active": active,
+            "facts": facts,
+            "budget": self.budget_status(),
+        }
 
     def context(self) -> dict[str, Any]:
         """Prompt content only; lifecycle metadata stays in the saved memory/trace."""
         if self.mode == "off":
             return {}
         active = {key: getattr(self, name) for name, key in _ACTIVE_FIELDS.items()}
-        facts = [{key: value for key, value in fact.items()
-                  if key not in {"id", "created_turn", "last_used_turn", "source_spans"}}
-                 for fact in self.verified_facts]
-        summaries = [{key: value for key, value in item.items()
-                      if key not in {"id", "created_turn", "source_fact_ids", "input_summary_ids", "source_spans"}}
-                     for item in self.summary]
+        facts = [
+            {
+                key: value
+                for key, value in fact.items()
+                if key not in {"id", "created_turn", "last_used_turn", "source_spans"}
+            }
+            for fact in self.verified_facts
+        ]
+        summaries = [
+            {
+                key: value
+                for key, value in item.items()
+                if key
+                not in {
+                    "id",
+                    "created_turn",
+                    "source_fact_ids",
+                    "input_summary_ids",
+                    "source_spans",
+                }
+            }
+            for item in self.summary
+        ]
         return deepcopy({"active": active, "facts": facts, "summary": summaries})
 
     def estimated_tokens(self) -> int:
         """Estimate the full stored context for budgeting, before stage projections."""
         if self.mode == "off":
             return 0
-        serialized = json.dumps(
-            self.context(), ensure_ascii=False, sort_keys=True, default=str
-        )
+        serialized = json.dumps(self.context(), ensure_ascii=False, sort_keys=True, default=str)
         return max(1, estimate_text_tokens(serialized))

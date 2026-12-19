@@ -1,4 +1,5 @@
 """Turn/stage tracing with timings, summaries, status, and errors."""
+
 from __future__ import annotations
 
 import json
@@ -24,19 +25,36 @@ def summarize(value: Any, limit: int = 500) -> str:
         except TypeError:
             text = repr(value)
     text = " ".join(text.split())
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def memory_diagnostics(value: dict[str, Any]) -> dict[str, Any]:
     """Report compression and cardinality, never embed the whole archive in a trace."""
     if "facts" not in value:
         return value
-    budget = {key: item for key,item in value.get("budget", {}).items()
-              if key not in ("semantic_candidate_ids", "semantic_summary_ids")}
+    budget = {
+        key: item
+        for key, item in value.get("budget", {}).items()
+        if key not in ("semantic_candidate_ids", "semantic_summary_ids")
+    }
     return {
-        **{key: value[key] for key in ("mode","schema_version","update_count","compression_count",
-            "last_compression","last_semantic_compression") if key in value},
-        "budget":budget, "fact_count":len(value["facts"]), "summary_count":len(value.get("summary", [])),
+        **{
+            key: value[key]
+            for key in (
+                "mode",
+                "schema_version",
+                "update_count",
+                "compression_count",
+                "last_compression",
+                "last_semantic_compression",
+            )
+            if key in value
+        },
+        "budget": budget,
+        "fact_count": sum(
+            isinstance(f, dict) and f.get("kind") == "audited_claim" for f in value["facts"]
+        ),
+        "summary_count": len(value.get("summary", [])),
     }
 
 
@@ -62,13 +80,17 @@ class StageTrace:
 
     def to_dict(self) -> dict:
         return {
-            "stage": self.stage, "status": self.status,
-            "started_at": self.started_at, "ended_at": self.ended_at,
+            "stage": self.stage,
+            "status": self.status,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
             "duration_ms": round(self.duration_ms, 2),
-            "input": self.input, "output": self.output,
+            "input": self.input,
+            "output": self.output,
             "input_summary": self.input_summary,
             "output_summary": self.output_summary,
-            "error": self.error, "meta": self.meta,
+            "error": self.error,
+            "meta": self.meta,
         }
 
 
@@ -103,16 +125,21 @@ class TurnTrace:
             stages.append(StageTrace(**stage))
         return cls(**payload, stages=stages)
 
-    def record(self, stage: str, input: Any, output: Any,
-               duration_ms: float, **meta) -> StageTrace:
+    def record(self, stage: str, input: Any, output: Any, duration_ms: float, **meta) -> StageTrace:
         status = str(meta.pop("status", "ok"))
         error = meta.pop("error", None)
         started_at = str(meta.pop("started_at", utc_now()))
         ended_at = str(meta.pop("ended_at", utc_now()))
         value = StageTrace(
-            stage=stage, input=input, output=output, duration_ms=duration_ms,
-            meta=meta, status=status, error=error,
-            started_at=started_at, ended_at=ended_at,
+            stage=stage,
+            input=input,
+            output=output,
+            duration_ms=duration_ms,
+            meta=meta,
+            status=status,
+            error=error,
+            started_at=started_at,
+            ended_at=ended_at,
         )
         self.stages.append(value)
         return value
@@ -126,9 +153,12 @@ class TurnTrace:
 
     def to_dict(self) -> dict:
         return {
-            "turn_id": self.turn_id, "turn_index": self.turn_index,
-            "user_message": self.user_message, "status": self.status,
-            "started_at": self.started_at, "ended_at": self.ended_at,
+            "turn_id": self.turn_id,
+            "turn_index": self.turn_index,
+            "user_message": self.user_message,
+            "status": self.status,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
             "stages": [stage.to_dict() for stage in self.stages],
             **({"strategy": self.strategy} if self.strategy else {}),
             **({"plan": self.plan} if self.plan is not None else {}),

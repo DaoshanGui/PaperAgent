@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from pipeline.citations import CITATION_PATTERN
+from pipeline.context_budget import HISTORY_MESSAGES
 
 
 def prompt_json(value: Any) -> str:
@@ -74,7 +75,7 @@ def question_context(user_message: str, history: Sequence[Mapping[str, Any]], *,
     """
     intent = (nlu or {}).get("intent")
     context = {"user_message": user_message,
-               "history": [] if intent == "new_search" else list(history[-6:])}
+               "history": [] if intent == "new_search" else list(history[-HISTORY_MESSAGES:])}
     if intent != "follow_up" or not memory:
         return context
 

@@ -1,6 +1,5 @@
 """Single-user HTTP API. One worker serializes model calls and index publication."""
 
-import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -19,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from agent import AgentState
 from config import has_api_key
 from domain.models import UserRequest
+from pipeline.context_budget import DEFAULT_TOKENS
 from pipeline.orchestrator import ResearchPipeline
 from pipeline.profile import parse_profile_turn
 from research_cli import corpus_payload
@@ -31,7 +31,7 @@ from web.library_sources import UPLOAD_SUFFIXES
 from web.citation_views import public_citations
 from web.documents import DocumentProcessor
 from web.presentation import answer_html, readable_trace, session_metrics
-from web.store import Store, dumps
+from web.store import Store
 from web.streaming import LiveJob, job_events
 
 logger = logging.getLogger(__name__)
@@ -146,8 +146,8 @@ class Workspace:
 
     def chat(self, job_id, session_id, request, config):
         question = request.text
-        saved = self.store.session(session_id)
-        state = AgentState(**json.loads(saved["state"]))
+        saved = self.store.load_session(session_id)
+        state = AgentState(**saved.state)
         runtime = {**self.config, "retrieval": asdict(config), "online_enabled": request.online_enabled}
         pipeline = self.pipeline_factory(runtime)
         pipeline.profile_store = self.store
@@ -170,16 +170,7 @@ class Workspace:
                   "references": references, "citations": citations,
                   "action": result.action, "trace": readable_trace(result.trace), "usage": result.usage}
         publish({"type": "progress", "message": "正在保存回答和引用"})
-        # The model needs conversational memory, not copies of every previous search result.
-        private = asdict(state)
-        private["turn_traces"] = []
-        private["retrieval_state"] = {}
-        with self.store.connect() as db:
-            db.execute("INSERT INTO job_traces(job_id,trace) VALUES (?,?)",
-                       (job_id, dumps(result.trace.to_dict())))
-            db.execute("UPDATE sessions SET state=?,title=? WHERE id=?",
-                       (dumps(private), question[:40] if saved["title"] == "新会话" else saved["title"], session_id))
-            db.execute("UPDATE jobs SET status='completed',result=? WHERE id=?", (dumps(public), job_id))
+        self.store.save_turn(saved, job_id, state, result.trace, public)
 
 
 def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
@@ -237,15 +228,21 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
 
     @app.get("/api/sessions/{session_id}")
     def session(session_id: str):
-        row = workspace.store.session(session_id)
+        row = workspace.store.session_header(session_id)
         turns = workspace.store.jobs(session_id)
+        try:
+            state = workspace.store.load_session(session_id).state
+        except (TypeError, ValueError):
+            state = {"memory_recovery": "blocked"}
+        context_limit = workspace.config.get("context_budget_tokens", DEFAULT_TOKENS)
         return {"id": row["id"], "title": row["title"], "turns": turns,
-                "metrics": session_metrics(json.loads(row["state"]), turns)}
+                "metrics": session_metrics(state, turns, context_limit)}
 
     @app.delete("/api/sessions/{session_id}")
     def delete_session(session_id: str):
-        workspace.store.session(session_id)
+        workspace.store.session_header(session_id)
         with workspace.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM jobs WHERE session_id=? AND status IN ('queued','running')", (session_id,)).fetchone():
                 raise HTTPException(409, "请等待本轮回答完成后再删除会话。")
             db.execute("DELETE FROM jobs WHERE session_id=?", (session_id,))
@@ -254,7 +251,10 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
 
     @app.post("/api/sessions/{session_id}/messages", status_code=202)
     def message(session_id: str, body: Question):
-        workspace.store.session(session_id)
+        try:
+            workspace.store.load_session(session_id)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(409, "会话记录不完整。已保留原数据，请检查会话或新建会话。") from exc
         question = body.question.strip()
         if not question:
             raise HTTPException(422, "请输入问题。")

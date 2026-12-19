@@ -198,6 +198,7 @@ def cmd_clear(_args: str, state, _config) -> bool:
     state.citations.clear()
     state.research_memory = {}
     state.unreadable_research_memory = None
+    state.memory_recovery = None
     state.turn_count = 0
     ok("Conversation cleared.")
     return True
@@ -257,6 +258,8 @@ def cmd_config(args: str, _state, config) -> bool:
     return True
 
 def cmd_save(args: str, state, _config) -> bool:
+    from tempfile import NamedTemporaryFile
+    from pipeline.session import compact_trace
     from config import SESSIONS_DIR
     timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     fname = args.strip() or f"session_{timestamp}.json"
@@ -279,10 +282,21 @@ def cmd_save(args: str, state, _config) -> bool:
         "research_memory": state.research_memory,
         "unreadable_research_memory": state.unreadable_research_memory,
         "memory_mode": state.memory_mode,
-        "turn_traces": [trace.to_dict() for trace in state.turn_traces],
+        "session_version": 2,
+        "turn_traces": [compact_trace(trace.to_dict(), state.messages) for trace in state.turn_traces],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, default=str))
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(data, stream, ensure_ascii=False, indent=2, default=str)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     ok(f"Session saved to {path}")
     return True
 
@@ -303,28 +317,26 @@ def cmd_load(args: str, state, _config) -> bool:
     if not path.exists():
         err(f"File not found: {path}")
         return True
-    data = json.loads(path.read_text())
-    from pipeline.memory import session_memory_mode
+    from pipeline.session import check_links, validate_state
     from pipeline.trace import TurnTrace
     try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        validated = validate_state(data)
+        if type(data.get("session_version", 1)) is not int or data.get("session_version", 1) not in (1, 2):
+            raise ValueError("Unsupported session version")
         traces = data.get("turn_traces", [])
         if not isinstance(traces, list):
             raise TypeError("turn_traces must be a list")
         restored_traces = [TurnTrace.from_dict(value) for value in traces]
-    except (TypeError, ValueError, KeyError) as exc:
+        for value in traces:
+            check_links(value, len(validated["messages"]))
+    except (OSError, TypeError, ValueError, KeyError) as exc:
         err(f"Invalid session traces: {exc}")
         return True
-    state.messages = data.get("messages", [])
-    state.turn_count = data.get("turn_count", 0)
-    state.total_input_tokens = data.get("total_input_tokens", 0)
-    state.total_output_tokens = data.get("total_output_tokens", 0)
-    state.semantic_state = dict(data.get("semantic_state", {}) or {})
-    state.retrieval_state = dict(data.get("retrieval_state", {}) or {})
-    state.citations = list(data.get("citations", []) or [])
-    # Leave the wire value intact until the shared session reader can diagnose it.
-    state.research_memory = data.get("research_memory", {})
-    state.unreadable_research_memory = data.get("unreadable_research_memory")
-    state.memory_mode = session_memory_mode(data.get("memory_mode"))
+    # Validate the complete export before replacing any part of the live session.
+    for name, value in validated.items():
+        setattr(state, name, value)
+    state.memory_recovery = None
     state.turn_traces = restored_traces
     ok(f"Session loaded from {path} ({len(state.messages)} messages)")
     return True
@@ -357,6 +369,17 @@ def cmd_history(_args: str, state, _config) -> bool:
     return True
 
 def cmd_context(_args: str, state, config) -> bool:
+    if config.get("research_mode", True):
+        from pipeline.context_budget import ContextBudget, DEFAULT_TOKENS
+        from pipeline.memory import restore_session_memory
+        memory, error = restore_session_memory(state.research_memory, state.memory_mode)
+        budget = ContextBudget(config.get("context_budget_tokens", DEFAULT_TOKENS))
+        view = budget.select(state.messages, memory)
+        info(f"会话共 {len(state.messages)} 条消息，预计使用最近 {len(view.history)} 条")
+        info(f"续问上下文约 {view.usage['estimated_tokens']:,} / {budget.limit:,} Token")
+        if error:
+            info("旧研究记忆无法读取，续问时会保留原数据。")
+        return True
     # Rough token estimate: 4 chars ≈ 1 token
     msg_chars = sum(
         len(str(m.get("content", ""))) for m in state.messages

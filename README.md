@@ -6,6 +6,10 @@
 
 同一篇论文在回答中沿用同一个编号。比如两处 `[1]` 分别引用第 2 页和第 7 页，点击和保存时各自对应所在结论的证据段落。升级后点击一次“更新检索索引”，后续回答即可使用新位置。旧回答保留原貌，缺少可核验位置时只打开论文。
 
+## 会话升级
+
+新版首次打开已有工作区时会自动升级数据库。需要回退旧版本时，请在升级前停服并备份完整数据目录。运行 `python -m web.check_sessions --data-dir .paperagent` 可以只读检查已有数据库。详见[存储、升级和恢复](docs/memory.md#数据库升级和检查)。
+
 ## 启动网页
 
 准备 Git、Python 3.11 或更新版本，以及 DeepSeek API Key。论文检索在本机运行，模型问答会使用 API 额度。
@@ -57,6 +61,6 @@ python nano_claude.py --model deepseek-flash
 
 ## 评测与设计
 
-安装 `requirements-dev.txt` 中的依赖后，运行 `make check` 做离线回归检查。准备好示例语料、索引和模型缓存后，运行 `make baseline` 复核全库排名，运行 `make check-scope` 复核限定论文的排名。运行 `make check-agents OUTPUT_DIR=eval/results/agent-run-01` 对照三种取证策略。这四条命令都不调用付费 API。详见[评测指南](docs/evaluation.md)。
+安装 `requirements-dev.txt` 中的依赖后，运行 `make check` 做离线回归检查。准备好示例语料、索引和模型缓存后，运行 `make baseline` 复核全库排名，运行 `make check-scope` 复核限定论文的排名。运行 `make check-agents OUTPUT_DIR=eval/results/agent-run-01` 对照三种取证策略。运行 `make check-memory` 重放 100 轮和 500 轮合成会话，验证存储增长、历史事实保留和重启恢复。这五条命令都不调用付费 API。详见[评测指南](docs/evaluation.md)。
 
 50 道验证题上，混合检索加重排序的段落 Recall@5 为 **39.98%**。在固定论文证据的 220 轮问答中，优化后平均每轮 API Token 减少 **33.39%**。见[评测指南与指标说明](docs/evaluation.md)和[会话记忆设计](docs/memory.md)。

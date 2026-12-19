@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from domain.contracts import CompletionClient
+from pipeline.context_budget import HISTORY_MESSAGES
 from pipeline.prompt_context import nlu_memory, prompt_json, scope_memory
 from pipeline.structured import (
     StageCompletionError,
@@ -241,7 +242,7 @@ class GuardrailsStage:
             "regardless of which capabilities this application currently implements.\n"
             f"Topic memory: {prompt_json(scope_memory(memory))}\n"
             + _user_focus(memory)
-            + f"Recent dialogue (context only): {prompt_json(list(history[-6:]))}\n"
+            + f"Recent dialogue (context only): {prompt_json(list(history[-HISTORY_MESSAGES:]))}\n"
             f"Request: {message}"
         )
         try:
@@ -270,7 +271,7 @@ class NLUStage:
     """Classify intent and produce a traceable standalone retrieval query."""
 
     client: CompletionClient | None
-    max_history_messages: int = 6
+    max_history_messages: int = HISTORY_MESSAGES
     planning: bool = False
 
     def __post_init__(self) -> None:

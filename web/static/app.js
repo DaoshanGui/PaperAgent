@@ -152,12 +152,15 @@ function renderSessionMetrics(metrics) {
   grid.append(metric('累计输入 Token', tokenNumber(usage.input_tokens)),
     metric('累计输出 Token', tokenNumber(usage.output_tokens)),
     metric('已记录模型调用', `${tokenNumber(usage.call_count)} 次`));
-  const memory = context.memory_unavailable ? '旧会话记忆无法读取，续问时会单独保留原数据'
+  const memory = context.recovery === 'blocked' ? '会话记录不完整，已暂停写入并保留原始数据'
+    : context.recovery === 'previous' ? '已回退到上一份完整的研究记忆，原始对话仍保留'
+    : context.recovery === 'empty' ? '没有可用的记忆快照，原始对话仍保留'
+    : context.memory_unavailable ? '旧会话记忆无法读取，续问时会单独保留原数据'
     : context.memory_mode === 'off' ? '会话记忆已关闭'
     : `会话记忆约 ${tokenNumber(context.memory_tokens)} Token${context.memory_budget ? `，压缩阈值 ${tokenNumber(context.memory_budget)} Token` : ''}`;
   const content = $('session-metrics-content');
   content.replaceChildren(grid,
-    el('p', 'metrics-note', `续问上下文：最近 ${context.recent_messages} 条消息约 ${tokenNumber(context.history_tokens)} Token；${memory}。`),
+    el('p', 'metrics-note', `上下文预算 ${tokenNumber(context.limit)} Token。最近 ${context.recent_messages} 条消息约 ${tokenNumber(context.history_tokens)} Token。${memory}。`),
     el('p', 'metrics-note', '上下文按文字长度估算，不含下一轮的新问题、阶段提示词和待检索的论文片段。统计在每轮结束后更新。'));
   if (usage.unreported_calls) content.append(el('p', 'metrics-note', `${usage.unreported_calls} 次调用未返回用量，累计 Token 仅包含已返回的数据。`));
   if (usage.untracked_turns) content.append(el('p', 'metrics-note', `${usage.untracked_turns} 轮历史记录没有调用明细，累计值保留已有记录。`));
