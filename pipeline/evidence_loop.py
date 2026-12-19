@@ -44,8 +44,19 @@ def _decision(text, seen, plan: ResearchPlan | None = None):
         raise ValueError("decision must select only passages returned by this turn's tools")
     if action != "refuse" and not ids:
         raise ValueError("an answer requires a passage read in this turn")
+    # Only a complete, sourced answer can have no gap. Keep malformed values
+    # and missing explanations on partial answers and refusals as errors.
+    gap = value.get("missing_information")
+    representation = None
+    if action == "answer" and (gap is None or gap == []):
+        representation = "null" if gap is None else "[]"
+        if "missing_information" not in value:
+            representation = "omitted"
+        value["missing_information"] = ""
     decision = _reflect_schema({**value, "sufficient": action == "answer", "rewritten_query": ""})
     result = {**decision, "source": "evidence_loop", "evidence_ids": list(dict.fromkeys(ids))}
+    if representation is not None:
+        result["normalized_empty_gap"] = representation
     return plan.select(result, value.get("coverage")) if plan else result
 
 

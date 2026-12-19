@@ -17,6 +17,35 @@ from web.presentation import answer_html
 from web.store import Store
 
 
+@pytest.mark.parametrize("optional", [{}, {"missing_information": None}, {"missing_information": []}])
+def test_answer_does_not_require_a_gap_when_sources_were_read(optional):
+    from pipeline.evidence_loop import _decision
+
+    value = {"action": "answer", "evidence_ids": ["c1"], "reason": "complete", **optional}
+    result = _decision(json.dumps(value), {"c1": {}})
+    assert result["action"] == "answer"
+    assert result["missing_information"] == ""
+    assert result["normalized_empty_gap"] == (
+        json.dumps(optional["missing_information"]) if optional else "omitted"
+    )
+    with pytest.raises(ValueError, match="returned"):
+        _decision(json.dumps(value), {})
+
+
+@pytest.mark.parametrize(
+    ("action", "missing"),
+    [("answer", False), ("answer", ["gap"]), ("answer", {}), ("partial_answer", None),
+     ("partial_answer", []), ("refuse", None), ("refuse", "")],
+)
+def test_invalid_or_required_gaps_are_not_silently_discarded(action, missing):
+    from pipeline.evidence_loop import _decision
+
+    value = {"action": action, "evidence_ids": ["c1"], "reason": "checked",
+             "answerable_information": "method", "missing_information": missing}
+    with pytest.raises((TypeError, ValueError), match="missing_information"):
+        _decision(json.dumps(value), {"c1": {}})
+
+
 TITLE = "MicaGate: A Synthetic Retrieval Method"
 FIRST = "MicaGate retrieves a passage only when its uncertainty flag is set."
 SECOND = "The verifier accepts a passage only when the checksum equals amber."
