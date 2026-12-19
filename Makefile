@@ -9,6 +9,7 @@ export OMP_NUM_THREADS = 1
 export MKL_NUM_THREADS = 1
 
 .PHONY: check baseline verify-baseline check-scope check-agents check-memory check-browser check-performance check-vectors
+.PHONY: check-compression check-migration replay-agent
 
 check:
 	$(PYTHON) -B -m ruff check --no-cache .
@@ -36,6 +37,19 @@ check-agents:
 
 check-memory:
 	$(PYTHON) -B -m eval.session_growth
+
+check-compression:
+	$(PYTHON) -B -m eval.compression_regression
+
+check-migration:
+	@test -n "$(SOURCE_ROOT)" || { echo "Set SOURCE_ROOT to a trusted 2d1b5dd checkout"; exit 1; }
+	$(PYTHON) -B -m eval.migration_regression --source-root "$(SOURCE_ROOT)"
+
+replay-agent: SOURCE_ROOT ?= .
+replay-agent:
+	@test -n "$(RECORDINGS)" || { echo "Set RECORDINGS to the controlled-evidence archive"; exit 1; }
+	$(PYTHON) -I -B eval/replay_agent.py --source-root "$(SOURCE_ROOT)" --corpus-dir corpus \
+		--cache-dir "$(CACHE_DIR)" --recordings "$(RECORDINGS)" --output-dir "$(OUTPUT_DIR)"
 
 check-browser:
 	$(PYTHON) -B -m tests.browser_fixture
