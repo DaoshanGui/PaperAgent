@@ -9,6 +9,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from corpus.pdf_text import PDF_LOCK
+
 SUPPORTED_SUFFIXES = {".pdf", ".md", ".txt", ".jsonl"}
 
 
@@ -44,7 +46,7 @@ def _pdf_text(path: Path) -> str:
     import pymupdf
 
     parts: list[str] = []
-    with pymupdf.open(path) as document:
+    with PDF_LOCK, pymupdf.open(path) as document:
         for page in document:
             parts.append(page.get_text("text", sort=True))
     return "\n".join(parts)
@@ -87,9 +89,10 @@ def _reader_pages(path: Path, raw: str) -> list[str]:
     if path.suffix.lower() != ".pdf":
         return [raw]
     import pymupdf
+
     from corpus.pdf_text import _order_page_text
 
-    with pymupdf.open(path) as document:
+    with PDF_LOCK, pymupdf.open(path) as document:
         return [_order_page_text(page) for page in document]
 
 

@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 
 from retrieval.chunking import load_chunks
 from retrieval.config import RetrievalConfig
 from retrieval.dense_index import search_dense
 from retrieval.fuse import reciprocal_rank_fusion
 from retrieval.rerank import blend_ranks, passage_with_context, rerank
+from retrieval.snapshots import cached, discard
 from retrieval.sparse_index import search_sparse
 
 
@@ -21,14 +24,20 @@ class HybridSearcher:
 
     @property
     def chunks(self) -> dict[str, dict]:
-        if self._chunks is None:
-            excluded = set(self.config.excluded_paper_ids)
-            self._chunks = {chunk["chunk_id"]: chunk for chunk in load_chunks(self.config.chunks_path)
-                            if chunk["paper_id"] not in excluded}
-        return self._chunks
+        if self._chunks is not None:
+            return self._chunks
+        cfg = self.config
+
+        def read():
+            excluded = set(cfg.excluded_paper_ids)
+            return {chunk["chunk_id"]: chunk for chunk in load_chunks(cfg.chunks_path)
+                    if chunk["paper_id"] not in excluded}
+
+        return cached("chunks", (cfg.chunks_path,), (cfg.index_version, tuple(cfg.excluded_paper_ids)), read)
 
     def reset(self) -> None:
         self._chunks = None
+        discard(self.config.corpus_dir)
 
     def catalogue(self, excluded_titles: list[str]) -> list[dict]:
         """One introduction per indexed paper, independent of chunk ranking."""
@@ -46,7 +55,7 @@ class HybridSearcher:
         for chunks in grouped.values():
             introduction = sorted(chunks, key=lambda c: (c.get('section', '').casefold() != 'abstract', c['chunk_index']))[:2]
             result.append({**introduction[0], 'introduction_chunks': introduction})
-        return result
+        return deepcopy(result)
 
     def _eligible_ids(self, filters: dict | None) -> set[str] | None:
         """None means unrestricted. An empty intersection must return no candidates."""
@@ -88,13 +97,14 @@ class HybridSearcher:
             )
         results: list[dict] = []
         seen: set[str] = set()
+        catalogue = self.chunks
         for chunk_id, fused_score in fused:
-            chunk = self.chunks.get(chunk_id)
+            chunk = catalogue.get(chunk_id)
             if chunk is None or chunk_id in seen or (allowed is not None and chunk_id not in allowed):
                 continue
             seen.add(chunk_id)
             results.append({
-                **chunk,
+                **deepcopy(chunk),
                 "dense_score": dense_scores.get(chunk_id),
                 "sparse_score": sparse_scores.get(chunk_id),
                 "rrf_score": fused_score if mode == "hybrid" else None,
@@ -142,7 +152,7 @@ class HybridSearcher:
         if target is None:
             return []
         return sorted(
-            (chunk for chunk in self.chunks.values()
+            (deepcopy(chunk) for chunk in self.chunks.values()
              if chunk["paper_id"] == target["paper_id"]
              and abs(int(chunk["chunk_index"]) - int(target["chunk_index"])) <= context),
             key=lambda chunk: (int(chunk["chunk_index"]), chunk["chunk_id"]),
@@ -152,19 +162,13 @@ class HybridSearcher:
         neighbors = self.passages(chunk_id, context)
         if not neighbors:
             return None
-        return {**self.chunks[chunk_id.strip()], "text": "\n\n".join(chunk["text"] for chunk in neighbors),
+        return {**deepcopy(self.chunks[chunk_id.strip()]), "text": "\n\n".join(chunk["text"] for chunk in neighbors),
                 "context_chunk_ids": [chunk["chunk_id"] for chunk in neighbors]}
 
 
-_default_searchers: dict[RetrievalConfig, HybridSearcher] = {}
-
-
+@lru_cache(maxsize=8)
 def get_searcher(config: RetrievalConfig | None = None) -> HybridSearcher:
-    cfg = config or RetrievalConfig()
-    key = cfg
-    if key not in _default_searchers:
-        _default_searchers[key] = HybridSearcher(cfg)
-    return _default_searchers[key]
+    return HybridSearcher(config or RetrievalConfig())
 
 
 def search_papers(query: str, top_k: int = 5, *, config: RetrievalConfig | None = None,

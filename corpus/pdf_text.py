@@ -2,6 +2,10 @@
 
 import unicodedata
 from pathlib import Path
+from threading import RLock
+
+# PyMuPDF operations in the web service must not overlap across worker threads.
+PDF_LOCK = RLock()
 
 
 def _classify_block(block: tuple, mid_x: float, tolerance: float = 5.0) -> str:
@@ -51,6 +55,6 @@ def extract_text_from_pdf(pdf_path: Path) -> str:
     """Extract page text and normalize typographic ligatures such as ﬁ to fi."""
     import pymupdf
 
-    with pymupdf.open(pdf_path) as document:
+    with PDF_LOCK, pymupdf.open(pdf_path) as document:
         text = "\n".join(_order_page_text(page) for page in document)
     return unicodedata.normalize("NFKC", text)

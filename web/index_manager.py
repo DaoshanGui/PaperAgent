@@ -5,18 +5,20 @@ import re
 import shutil
 from collections import Counter
 from collections.abc import Callable, Iterator
-from sqlite3 import Connection, Row
-from typing import Any
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from sqlite3 import Connection, Row
 from threading import RLock
+from typing import Any
 from uuid import uuid4
 
-from corpus.indexing import NoUsableTextError
+from corpus.indexing import IndexBuildConfig, NoUsableTextError
+from domain.execution import begin_commit, checkpoint
 from retrieval.config import RetrievalConfig
 from retrieval.manifest import index_status, write_manifest
 from retrieval.provenance import document_version
+from retrieval.snapshots import discard
 from web.documents import DocumentProcessor
 from web.library_sources import sync_sources
 from web.store import Store, dumps
@@ -143,6 +145,7 @@ class IndexManager:
         if self.readers[path]:
             self.retired.add(path)
         else:
+            discard(path)
             shutil.rmtree(path, ignore_errors=True)
 
     def _switch(
@@ -191,6 +194,7 @@ class IndexManager:
                     if not index_status(replace(current, corpus_dir=copy))["ready"]:
                         raise ValueError("无法验证上一版本的索引副本，已保留原索引。")
                     backup = str(copy)
+                begin_commit("index")
                 self._switch(directory, previous, rows, covered, backup)
             except Exception:
                 if copy is not None:
@@ -223,6 +227,7 @@ class IndexManager:
             if expected and any(expected.get(pid) != versions.get(pid) for pid in covered):
                 raise ValueError("上一版本对应的文档已变化，当前索引未切换。")
             undo = current if not self.stale and index_status(self.config)["ready"] else None
+            begin_commit("rollback")
             self._switch(Path(previous), current, rows, covered, undo)
             self.skipped = set(expected) - covered
             return {
@@ -232,6 +237,7 @@ class IndexManager:
 
     def rebuild(self, build_indexes: Callable[..., object]) -> dict[str, Any]:
         """Only publish a verified snapshot built from the current library contents."""
+        checkpoint()
         previous = self.store.setting("active_index")
         with self.store.connect() as db:
             # Downloads may have completed while the web application was running.
@@ -245,7 +251,8 @@ class IndexManager:
 
         directory = self.root / "indexes" / uuid4().hex
         directory.mkdir()
-        config = replace(self.base_config, corpus_dir=directory)
+        config = IndexBuildConfig(**vars(replace(self.base_config, corpus_dir=directory)),
+                                  reuse_from=self.config.corpus_dir)
         source = directory / "documents.jsonl"
         try:
             source.write_text("\n".join(map(dumps, documents)), encoding="utf-8")
@@ -255,6 +262,7 @@ class IndexManager:
                 raise ValueError(
                     "没有生成可检索的段落，请检查正文是否过短或仅包含附录、参考文献。"
                 ) from exc
+            checkpoint()
             source.unlink()
             health = index_status(config)
             covered = set(health["paper_ids"])
@@ -279,6 +287,9 @@ class IndexManager:
             if not index_status(config)["ready"]:
                 raise ValueError("文档版本与证据索引不匹配，已保留原索引。")
             report = _index_report(rows, covered, health["manifest"]["chunk_count"])
+            for name in ("reused_vectors", "encoded_vectors"):
+                if name in health["manifest"].get("dense", {}):
+                    report[name] = health["manifest"]["dense"][name]
             self._publish(directory, previous, rows, covered)
             self.skipped = set(versions) - covered
         except Exception:

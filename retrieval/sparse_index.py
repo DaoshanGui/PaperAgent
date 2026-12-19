@@ -6,9 +6,11 @@ import re
 
 from rank_bm25 import BM25Okapi  # type: ignore[import-untyped]
 
+from domain.execution import checkpoint
 from retrieval.chunking import load_chunks
 from retrieval.config import RetrievalConfig
 from retrieval.manifest import corpus_fingerprint, load_manifest
+from retrieval.snapshots import cached
 
 WORD_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_.+-]*|\d+(?:\.\d+)?")
 ZH_PATTERN = re.compile(r"[\u3400-\u9fff]")
@@ -32,7 +34,10 @@ def build_bm25_index(chunks: list[dict] | None = None, *,
     chunks = chunks if chunks is not None else load_chunks(cfg.chunks_path)
     if not chunks:
         raise ValueError("cannot build BM25 index from an empty corpus")
-    tokenized = [tokenize(chunk["text"]) or ["__empty__"] for chunk in chunks]
+    tokenized = []
+    for chunk in chunks:
+        checkpoint()
+        tokenized.append(tokenize(chunk["text"]) or ["__empty__"])
     payload = {
         "version": cfg.index_version,
         "corpus_fingerprint": corpus_fingerprint(chunks),
@@ -47,6 +52,13 @@ def build_bm25_index(chunks: list[dict] | None = None, *,
 def load_bm25_index(*, config: RetrievalConfig | None = None,
                     validate_manifest: bool = True) -> tuple[BM25Okapi, list[str]]:
     cfg = config or RetrievalConfig()
+    if not validate_manifest:
+        return _read_sparse(cfg, False)
+    return cached("sparse", (cfg.manifest_path, cfg.sparse_index_path), (cfg.index_version,),
+                  lambda: _read_sparse(cfg, True))
+
+
+def _read_sparse(cfg: RetrievalConfig, validate_manifest: bool) -> tuple[BM25Okapi, list[str]]:
     manifest = load_manifest(cfg.manifest_path, cfg.index_version) if validate_manifest else None
     with cfg.sparse_index_path.open("rb") as handle:
         payload = pickle.load(handle)

@@ -3,9 +3,11 @@
 import re
 import unicodedata
 from pathlib import Path
+from threading import RLock
 
 from corpus.indexing import build_indexes
-from corpus.pdf_text import _order_page_text
+from corpus.pdf_text import PDF_LOCK, _order_page_text
+from domain.execution import checkpoint
 from retrieval.config import RetrievalConfig
 from web.documents import DocumentProcessor, DocumentStore
 from web.index_manager import IndexManager
@@ -14,6 +16,8 @@ from web.index_manager import IndexManager
 class Library:
     def __init__(self, store, root: Path, config: RetrievalConfig):
         self.store, self.root = store, root
+        # Online imports can also arrive from the interactive worker.
+        self._writer = RLock()
         self.documents = DocumentStore(store, root)
         self.indexes = IndexManager(store, root, config)
 
@@ -33,10 +37,13 @@ class Library:
         self.indexes.bootstrap()
 
     def rebuild(self):
-        return self.indexes.rebuild(build_indexes)
+        with self._writer:
+            return self.indexes.rebuild(build_indexes)
 
     def rollback(self):
-        return self.indexes.rollback()
+        with self._writer:
+            checkpoint()
+            return self.indexes.rollback()
 
     def paper(self, paper_id):
         return self.documents.paper(paper_id)
@@ -61,7 +68,8 @@ class Library:
         return self.documents.find_arxiv(identifier)
 
     def import_file(self, path, filename, *, metadata=None):
-        return self.documents.import_file(path, filename, metadata=metadata)
+        with self._writer:
+            return self.documents.import_file(path, filename, metadata=metadata)
 
     def reader_pages(self, paper_id, *, layout=False, page_number=None):
         return DocumentProcessor.pages(self.paper(paper_id), layout=layout, page_number=page_number)
@@ -137,7 +145,7 @@ class Library:
                     text[start : start + 100]
                     for start in (0, max(0, len(text) // 2 - 50), len(text) - 100)
                 )
-        with pymupdf.open(row["original"]) as document:
+        with PDF_LOCK, pymupdf.open(row["original"]) as document:
             pages = []
             for page in document:
                 text = normalize(_order_page_text(page))

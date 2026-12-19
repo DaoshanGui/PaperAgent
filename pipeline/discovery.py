@@ -5,16 +5,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from domain.execution import checkpoint
 from pipeline.budget import TurnBudget
 from pipeline.prompt_context import prompt_json
 from pipeline.structured import structured_completion
+from retrieval.fuse import reciprocal_rank_fusion
 from retrieval.literature import paper_key
+from retrieval.sparse_index import BM25Okapi, tokenize
+
+BATCH_SIZE = 20
 
 
 def select_papers(client, question, catalogue, *, result_count=None, search_source="local"):
     if catalogue is None:
         raise ValueError("Catalogue could not be read")
-    by_id = {item["paper_id"]: item for item in catalogue}
     if not catalogue:
         return {
             "action": "no_match",
@@ -41,6 +45,48 @@ def select_papers(client, question, catalogue, *, result_count=None, search_sour
         if result_count is not None
         else (5 if search_source in {"web", "both"} else None)
     )
+    if len(summaries) <= BATCH_SIZE:
+        decision = _judge(client, question, summaries, search_source, limit)
+    else:
+        decision = _batches(client, question, summaries, search_source, limit)
+    if limit is not None:
+        decision["matches"] = decision["matches"][:limit]
+    return {
+        **decision,
+        "action": "answer" if decision["matches"] else "no_match",
+        "requested_count": result_count,
+        "search_source": search_source,
+        "sufficient": bool(decision["matches"]),
+        "missing_information": "",
+        "rewritten_query": "",
+        "answerable_information": json.dumps(decision["matches"], ensure_ascii=False),
+        "source": "catalogue",
+    }
+
+
+def _batches(client, question, summaries, search_source, limit):
+    """Cover every eligible paper. A failed batch invalidates the whole search."""
+    documents = [tokenize(s["title"] + " " + s["introduction"]) or ["__empty__"] for s in summaries]
+    scores = BM25Okapi(documents).get_scores(tokenize(question))
+    ranked = [summaries[i] for i in sorted(range(len(scores)), key=lambda i: -scores[i])]
+    # Stripe strong candidates across batches. No top-k truncation before the model.
+    count = (len(ranked) + BATCH_SIZE - 1) // BATCH_SIZE
+    selected, rankings = {}, []
+    for i in range(count):
+        checkpoint()
+        batch = _judge(client, question, ranked[i::count], search_source, limit)
+        matches = batch["matches"][:limit]
+        selected.update((match["paper_id"], match) for match in matches)
+        rankings.append([match["paper_id"] for match in matches])
+    # Fuse only confirmed matches. A lexical hit alone can never introduce a citation.
+    lexical = [s["paper_id"] for s in ranked if s["paper_id"] in selected]
+    order = reciprocal_rank_fusion([lexical, *rankings])
+    return {"matches": [selected[pid] for pid, _ in order], "batches": count,
+            "reason": f"已分 {count} 批核对全部 {len(ranked)} 篇候选论文。"}
+
+
+def _judge(client, question, summaries, search_source, limit):
+    by_id = {item["paper_id"] for item in summaries}
     prompt = (
         "Select papers relevant to the user request from the supplied paper candidates. "
         "The original request and search_source are authoritative. The resolved question only supplies "
@@ -85,19 +131,7 @@ def select_papers(client, question, catalogue, *, result_count=None, search_sour
         return value
 
     decision, _ = structured_completion(client, "Reflect", prompt, validate)
-    if limit is not None:
-        decision["matches"] = decision["matches"][:limit]
-    return {
-        **decision,
-        "action": "answer" if decision["matches"] else "no_match",
-        "requested_count": result_count,
-        "search_source": search_source,
-        "sufficient": bool(decision["matches"]),
-        "missing_information": "",
-        "rewritten_query": "",
-        "answerable_information": json.dumps(decision["matches"], ensure_ascii=False),
-        "source": "catalogue",
-    }
+    return decision
 
 
 @dataclass

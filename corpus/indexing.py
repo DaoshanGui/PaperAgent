@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from domain.errors import InvalidData
 from retrieval.chunking import build_all_chunks, build_chunks_from_source
 from retrieval.config import RetrievalConfig
-from retrieval.dense_index import build_dense_index
+from retrieval.dense_index import build_dense_index, previous_vectors
 from retrieval.manifest import (
     build_manifest,
     corpus_fingerprint,
@@ -17,6 +18,17 @@ from retrieval.manifest import (
     write_manifest,
 )
 from retrieval.sparse_index import build_bm25_index
+
+
+@dataclass(frozen=True)
+class IndexBuildConfig(RetrievalConfig):
+    """Build-only source, never persisted as a retrieval setting."""
+    reuse_from: Path | None = None
+
+    def to_dict(self) -> dict:
+        settings = super().to_dict()
+        settings.pop("reuse_from")
+        return settings
 
 
 class NoUsableTextError(InvalidData):
@@ -33,6 +45,12 @@ def _portable_source(path: Path) -> str:
 
 def build_indexes(config: RetrievalConfig, *, source: Path | None = None,
                   force: bool = False) -> dict:
+    # Source ingestion may overwrite the current chunk table for an in-place CLI build.
+    prior = config
+    if isinstance(config, IndexBuildConfig) and config.reuse_from:
+        prior = replace(config, corpus_dir=config.reuse_from)
+    health = index_status(prior) if not force else None
+    previous = previous_vectors(prior, health) if health else None
     if source is not None:
         chunks, load_report = build_chunks_from_source(source, config)
     else:
@@ -46,13 +64,15 @@ def build_indexes(config: RetrievalConfig, *, source: Path | None = None,
         raise NoUsableTextError("no usable paper text was found; inspect the corpus load report")
 
     fingerprint = corpus_fingerprint(chunks)
-    current = index_status(config)
-    if not force and current["ready"] and current["manifest"].get("corpus_fingerprint") == fingerprint:
+    current = health if prior.corpus_dir == config.corpus_dir else None
+    if (current and current["ready"] and current["manifest"].get("corpus_fingerprint") == fingerprint
+            and index_status(config)["ready"]):
         manifest = {**current["manifest"], "source": _portable_source(source or config.papers_meta_path)}
         write_manifest(manifest, config.manifest_path)
         return {"rebuilt": False, "load_report": load_report, **manifest}
 
-    dense = build_dense_index(chunks, config=config)
+    reuse = {"previous": previous} if previous else {}
+    dense = build_dense_index(chunks, config=config, **reuse)
     sparse = build_bm25_index(chunks, config=config)
     manifest = build_manifest(chunks, config)
     manifest["dense"] = dense
