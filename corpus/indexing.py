@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
+from domain.errors import InvalidData
 from retrieval.chunking import build_all_chunks, build_chunks_from_source
 from retrieval.config import RetrievalConfig
 from retrieval.dense_index import build_dense_index
@@ -18,7 +19,7 @@ from retrieval.manifest import (
 from retrieval.sparse_index import build_bm25_index
 
 
-class NoUsableTextError(ValueError):
+class NoUsableTextError(InvalidData):
     """All documents were empty or excluded by the chunking rules."""
 
 

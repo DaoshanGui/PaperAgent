@@ -7,6 +7,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from domain.contracts import EventSink, RetrievalService
+from domain.errors import InvalidData
+from domain.models import Citation, EvidenceChunk, ExecutionStatus, TurnResult, UserRequest
 from pipeline.citations import format_references
 from pipeline.client import NativeProviderClient
 from pipeline.discovery import select_papers
@@ -90,6 +93,16 @@ class PipelineResult:
     references: list[dict[str, Any]] = field(default_factory=list)
     usage: dict[str, Any] | None = None
 
+    citation_instances: tuple[Citation, ...] = ()
+
+    def as_turn(self) -> TurnResult:
+        """Keep execution failures distinct from a valid refusal or clarification."""
+        return TurnResult(
+            ExecutionStatus(self.trace.status), self.action, self.intent, self.answer,
+            tuple(EvidenceChunk.from_mapping(row) for row in self.evidence),
+            self.citation_instances, self.trace.turn_id, self.usage,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "answer": self.answer,
@@ -111,7 +124,7 @@ class ResearchPipeline:
         config: Mapping[str, Any] | RetrievalConfig | None = None,
         *,
         client: CompletionClient | None = None,
-        searcher: Any | None = None,
+        searcher: RetrievalService | None = None,
         literature: Any | None = None,
         paper_importer: Callable | None = None,
     ):
@@ -146,7 +159,7 @@ class ResearchPipeline:
         self.memory_stage = MemoryStage(client)
         self.on_event = None
 
-    def set_event_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
+    def set_event_handler(self, handler: EventSink) -> None:
         """Send public progress and answer deltas to an optional UI subscriber."""
         self.on_event = handler
         self.refiner.on_event = handler
@@ -275,6 +288,11 @@ class ResearchPipeline:
         self._finish_failed_refinement_trace(trace, start, result)
         self._mark_refinement_degradation(trace, start)
         return result
+
+    def execute(self, request: UserRequest, state: AgentState) -> TurnResult:
+        if request.online_enabled != self.online_enabled:
+            raise InvalidData("Request and pipeline online settings differ")
+        return self.run(request.text, state).as_turn()
 
     def run(self, user_message: str, state: AgentState) -> PipelineResult:
         if not isinstance(user_message, str):

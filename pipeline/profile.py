@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal
 
+from domain.errors import InvalidData
 from pipeline.prompt_context import prompt_json
 
 ProfileField = Literal["preference", "background", "direction", "question"]
@@ -12,7 +13,7 @@ LABELS = {"preference": "回答偏好", "background": "身份与背景", "direct
 MAX_LENGTH = 800
 
 
-class ProfileInputError(ValueError):
+class ProfileInputError(InvalidData):
     """A user edit that cannot fit in the personal profile."""
 
 

@@ -6,8 +6,10 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
+from domain.contracts import CompletionClient, RetrievalService
+from domain.errors import ExecutionError, InvalidData
 from pipeline.citations import CITATION_PATTERN
 from pipeline.memory import ResearchMemory
 from pipeline.memory_compression import SemanticMemoryCompressor
@@ -32,17 +34,11 @@ INJECTION_SIGNALS = (
 )
 
 
-class CompletionClient(Protocol):
-    """Minimal completion interface implemented by Provider adapters and mocks."""
-
-    def complete(self, stage: str, prompt: str) -> str: ...
-
-
-class StageParseError(ValueError):
+class StageParseError(InvalidData):
     """Raised when structured model output remains invalid after one repair."""
 
 
-class StageCompletionError(RuntimeError):
+class StageCompletionError(ExecutionError):
     """Raised when the underlying Provider fails before producing stage output."""
 
     def __init__(self, stage: str, attempt: int, cause: Exception):
@@ -522,7 +518,7 @@ class NLUStage:
             )
 
 
-class StageExecutionError(RuntimeError):
+class StageExecutionError(ExecutionError):
     """Expose retrieval-stage failures without leaking them as empty evidence."""
 
     def __init__(self, stage: str, cause: Exception):
@@ -607,7 +603,7 @@ def _reflect_refusal(
 class RetrieveStage:
     """Delegate deterministic candidate retrieval to the Phase 2 searcher."""
 
-    searcher: Any
+    searcher: RetrievalService
 
     def run(
         self,
@@ -635,7 +631,7 @@ class RetrieveStage:
 class RerankStage:
     """Delegate candidate ordering to the Phase 2 Cross-Encoder service."""
 
-    searcher: Any
+    searcher: RetrievalService
 
     def run(
         self,

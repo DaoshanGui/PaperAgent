@@ -11,8 +11,9 @@ export MKL_NUM_THREADS = 1
 .PHONY: check baseline verify-baseline check-scope
 
 check:
-	$(PYTHON) -B -m ruff check --isolated --no-cache --select E9,F63,F7,F82 .
-	$(PYTHON) -B -m ruff check --isolated --no-cache --select F eval tests
+	$(PYTHON) -B -m ruff check --no-cache .
+	$(PYTHON) -B -m ruff check --no-cache --select F eval tests domain
+	$(PYTHON) -B -m mypy --cache-dir=/dev/null
 	$(PYTHON) -B -m pytest -p no:cacheprovider -q -rsx
 
 baseline: OUTPUT_DIR := $(OUTPUT_DIR)

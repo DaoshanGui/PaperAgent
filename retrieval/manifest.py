@@ -6,11 +6,12 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from domain.errors import ExecutionError
 from retrieval.config import RetrievalConfig
 from retrieval.model_versions import MODEL_REVISIONS
 
 
-class IndexVersionError(RuntimeError):
+class IndexVersionError(ExecutionError):
     pass
 
 
