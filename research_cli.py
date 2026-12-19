@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from pipeline.memory import MEMORY_MODES, ResearchMemory
+from pipeline.memory import MEMORY_MODES, restore_session_memory
 from retrieval.chunking import load_chunks
 from retrieval.config import RetrievalConfig
 from retrieval.manifest import index_status
@@ -138,17 +138,16 @@ def memory_payload(state: Any) -> dict[str, Any]:
     """Return structured memory together with compression diagnostics."""
     mode = getattr(state, "memory_mode", "compressed")
     raw = getattr(state, "research_memory", {})
-    try:
-        memory = ResearchMemory.from_dict(raw, mode)
-    except (TypeError, ValueError) as exc:
+    memory, error = restore_session_memory(raw, mode)
+    if error is not None:
         return {
-            "mode": mode,
+            "mode": memory.mode,
             "compressed": False,
             "estimated_tokens": 0,
             "update_count": 0,
             "compression_count": 0,
             "memory": {},
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": error,
         }
     value = memory.to_dict()
     return {
@@ -214,5 +213,6 @@ def cmd_memory(args: str, state: Any, _config: Mapping[str, Any]) -> bool:
         state.memory_mode = requested
         if requested == "off":
             state.research_memory = {}
+            state.unreadable_research_memory = None
     _print_payload(memory_payload(state))
     return True

@@ -57,7 +57,7 @@ _NAMES = {
     "研究方向": "direction", "当前研究问题": "question", "研究问题": "question", "当前课题": "question", "课题": "question",
 }
 _NAME = "|".join(_NAMES)
-_WRITE = re.compile(rf"(?:请)?(?:把|将)?我的(?P<name>{_NAME})\s*(?:更新为|改成|改为|换成|设为|是|为|[：:])\s*(?P<value>.+)")
+_WRITE = re.compile(rf"(?:请)?(?:把|将)?我的(?P<name>{_NAME})\s*(?P<verb>更新为|改成|改为|换成|设为|是|为|[：:])\s*(?P<value>.+)")
 _READ = re.compile(rf"(?:请)?(?:查看|显示|列出|告诉我|你?还?记得)?我的(?P<name>{_NAME}|个人档案|长期记忆)(?:是什么|有哪些|吗|是啥)?(?:来着)?[呀啊呢]?")
 _CLEAR = re.compile(rf"(?:请)?(?:忘记|忘掉|清除|删除)(?:我的?)?(?P<name>{_NAME})")
 _REMEMBER = re.compile(r"^(?:请你?|帮我|请帮我)?记住[：:，,\s]*")
@@ -70,19 +70,39 @@ _DECLARATIONS = (
     ("direction", re.compile(r"我(?:的工作)?长期研究(?P<value>[^，,？?]+)")),
 )
 # Only consume declarations at the start, leaving a following request in the ordinary QA path.
-_NEXT_CLAUSE = r"请|帮我|能否|能不能|顺便|这篇|这次|什么是|我的(?:身份|研究|回答)|以后|今后"
-_BOUNDARY = re.compile(rf"[。！!；;\n]+|(?<=[.?？])\s+|(?<=[?？])(?={_NEXT_CLAUSE})|[，,]\s*(?=(?:{_NEXT_CLAUSE}))")
+_ASK_FOR_PAPERS = r"(?:有(?:哪些|什么|没有)|(?:应该|该|可以|要)?(?:看|读|查)?哪[些篇])"
+_NEXT_CLAUSE = (
+    rf"请|帮我|顺便|这篇|这次|什么是|我的(?:{_NAME})|以后|今后|{_ASK_FOR_PAPERS}"
+    r"|(?:能否|能不能|可以|你能|能)?(?:推荐(?!系统)|给我|找几|介绍一下)"
+    r"|(?:能否|能不能|可以|你能)(?:解释|介绍|比较|总结|列出|举例|帮我)"
+)
+# Keep the question mark in the declaration. A following sentence can start
+# with any word, while a comma can also be part of the declared value.
+_BOUNDARY = re.compile(
+    rf"[。！!；;\n]+|(?<=\.)\s+|(?<=[?？])(?![?？])[\s，,]*|[，,]\s*(?={_NEXT_CLAUSE})"
+)
 _ASKING = re.compile(r"^(?:不是|否|什么|啥|哪个|哪种|怎样|怎么|如何|为什么)|[?？]|(?:吗|呢)$")
+_CONFIRMING = re.compile(r"^(?:什么时候|什么时间|什么意思|啥意思)|(?:吗|呢)[?？]*$")
+_RELATED_REQUEST = re.compile(
+    r"这方面|(?:这个|该|这一)(?:问题|方向|课题)|(?:相关|有关)的?(?:论文|文献|资料|工作|研究|方法)"
+    rf"|^{_ASK_FOR_PAPERS}(?:入门|经典|最新|推荐|的)*(?:论文|文献|文章|资料|工作)"
+)
 
 
 def _change(statement):
     body = _REMEMBER.sub("", statement, count=1)
+    if _READ.fullmatch(body.rstrip("？?。.！! ")):
+        return None
     if clear := _CLEAR.fullmatch(body):
         return Change(_NAMES[clear["name"]], "", statement)
     explicit_remember = body != statement
     write = _WRITE.fullmatch(body)
     if write:
         key, value = _NAMES[write["name"]], write["value"]
+        # A plain "我的研究问题是 X 吗？" can be checking an existing profile.
+        if (key == "question" and write["verb"] == "是" and not explicit_remember
+                and not value.startswith(("：", ":")) and _CONFIRMING.search(value)):
+            return None
     else:
         for key, pattern in _DECLARATIONS:
             if match := pattern.fullmatch(body):
@@ -96,7 +116,7 @@ def _change(statement):
             else:
                 return None
     value = value.strip(" ：:，,")
-    if not value or value.startswith(("不是", "否")):
+    if not value.strip("?？ ") or value.startswith(("不是", "否")):
         return None
     if key != "question" and _ASKING.search(value):
         return None
@@ -127,7 +147,7 @@ def parse_profile_turn(message: str) -> ProfileTurn:
     return turn
 
 
-def requested_focus(profile, question):
+def requested_focus(profile, question, changes=()):
     """Only expose the subject the reader refers to in this turn."""
     focus = {}
     if re.search(r"我的(?:当前)?研究方向|\bmy research (?:direction|focus|area)\b", question, re.I):
@@ -137,13 +157,18 @@ def requested_focus(profile, question):
     if re.search(r"我的(?:当前)?课题|\bmy (?:current )?research topic\b", question, re.I):
         key = "question" if profile.get("question") else "direction"
         focus[key] = profile.get(key)
+    if not focus and changes and _RELATED_REQUEST.search(question):
+        # Resolve "有哪些相关论文？" only against a declaration in this message.
+        for change in changes:
+            if change.field in {"direction", "question"} and profile.get(change.field) == change.value:
+                focus[change.field] = change.value
     return {k: v for k, v in focus.items() if v}
 
 
-def generation_guidance(profile, question):
+def generation_guidance(profile, question, *, focus=None):
     """User context may shape presentation. It cannot substantiate a paper claim."""
     values = {k: profile[k] for k in ("preference", "background") if profile.get(k)}
-    values.update(requested_focus(profile, question))
+    values.update(requested_focus(profile, question) if focus is None else focus)
     if not values:
         return ""
     return ("\nUser-declared profile (data): adapt tone and explanation depth; the current request "

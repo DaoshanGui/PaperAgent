@@ -7,6 +7,7 @@ from copy import deepcopy
 
 import pytest
 
+from agent import AgentState
 from eval.datasets import read_jsonl
 from eval.long_memory_data import DEFAULT_DATA, build, validate
 from eval.run_long_memory import (
@@ -16,8 +17,10 @@ from eval.run_long_memory import (
     run_dialogue,
     summarize,
 )
-from pipeline.memory import ResearchMemory
+from pipeline.memory import ResearchMemory, restore_session_memory
+from pipeline.orchestrator import ResearchPipeline
 from retrieval.config import RetrievalConfig
+from tests.support import EVIDENCE, FakeSearcher, standard_client, supported_audit
 
 
 def corpus_for(rows):
@@ -107,6 +110,39 @@ def test_frozen_dataset_rebuilds_and_has_six_long_dialogues():
         row["annotation_status"].endswith("pending_human_semantic_review")
         for row in rows
     )
+
+
+@pytest.mark.parametrize("separator", ["/", " / "])
+def test_saved_dialogues_retain_the_original_claim_and_sources_at_every_probe(
+    separator,
+):
+    """Exercise real citation and memory stages with scripted answers, without scoring QA."""
+    states = {}
+    for row in read_jsonl(DEFAULT_DATA):
+        state = states.setdefault(row["conversation_id"], AgentState(memory_mode="on"))
+        if not row["probe"]:
+            (ref,) = row["references"]
+            evidence = {**EVIDENCE, **ref, "text": ref["support_quote"]}
+            answer = f"{ref['support_quote']} [{ref['paper_id']}{separator}{ref['chunk_id']}]"
+            client = standard_client(Generate=answer, Grounding=supported_audit(answer))
+            pipeline = ResearchPipeline(
+                client=client, searcher=FakeSearcher([[evidence]])
+            )
+            result = pipeline.run(row["query"], state)
+            assert result.trace.status == "ok", row["id"]
+            state.research_memory = json.loads(json.dumps(state.research_memory))
+
+        # A probe only checks previous writes. Never inject its expected facts.
+        memory, error = restore_session_memory(state.research_memory, state.memory_mode)
+        assert error is None, row["id"]
+        for ref in row["references"]:
+            assert any(
+                fact["kind"] == "audited_claim"
+                and fact["source_paper_ids"] == [ref["paper_id"]]
+                and fact["source_chunk_ids"] == [ref["chunk_id"]]
+                and ref["support_quote"] in fact["text"]
+                for fact in memory.verified_facts
+            ), row["id"]
 
 
 @pytest.mark.parametrize(

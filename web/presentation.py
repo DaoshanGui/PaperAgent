@@ -8,7 +8,7 @@ from markdown_it import MarkdownIt
 from markdown_it.common.utils import escapeHtml
 
 from pipeline.citations import CITATION_PATTERN
-from pipeline.memory import ResearchMemory
+from pipeline.memory import restore_session_memory
 from pipeline.stages import question_context
 from pipeline.usage import estimate_text_tokens
 
@@ -21,8 +21,8 @@ def session_metrics(state, turns):
     output_tokens = state.get('total_output_tokens', 0)
     recent = question_context('', state.get('messages', []))['history']
     history_tokens = estimate_text_tokens(json.dumps(recent, ensure_ascii=False, default=str)) if recent else 0
-    memory = ResearchMemory.from_dict(state.get('research_memory', {}), state.get('memory_mode', 'compressed'))
-    memory_tokens = memory.estimated_tokens()
+    memory, error = restore_session_memory(state.get('research_memory'), state.get('memory_mode'))
+    memory_tokens = memory.estimated_tokens() if error is None else 0
     return {
         'usage': {'input_tokens': input_tokens, 'output_tokens': output_tokens,
                   'total_tokens': input_tokens + output_tokens,
@@ -32,6 +32,7 @@ def session_metrics(state, turns):
         'context': {'estimated_tokens': history_tokens + memory_tokens,
                     'history_tokens': history_tokens, 'recent_messages': len(recent),
                     'memory_tokens': memory_tokens, 'memory_mode': memory.mode,
+                    'memory_unavailable': error is not None,
                     'memory_budget': memory.compression_token_threshold if memory.mode == 'compressed' else None},
     }
 
@@ -193,6 +194,8 @@ def readable_trace(trace):
             fields = [("记忆压缩", "已完成语义压缩" if compression.get("status") == "applied" else "本轮已更新记忆")]
             if data.get("mode") == "off":
                 summary, fields = "结构化记忆已关闭。", []
+            if stage["meta"].get("recovered_from_invalid_state"):
+                fields.append(("记忆恢复", "旧记忆无法读取，原数据已单独保留。本轮未使用旧记忆。"))
         else:
             summary = "已判断问题范围。"
             fields = [("判断理由", data.get("reason"))]

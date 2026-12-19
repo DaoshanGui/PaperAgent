@@ -14,7 +14,7 @@ from pipeline.memory import ResearchMemory
 from pipeline.orchestrator import ResearchPipeline
 from pipeline.usage import summarize_usage
 from providers import AssistantTurn, stream_anthropic, stream_openai_compat
-from tests.support import WEB_HEADERS, allow_guard, general_nlu, wait_web_job
+from tests.support import WEB_HEADERS, FakeSearcher, allow_guard, general_nlu, standard_client, wait_web_job
 from web.app import create_app
 from web.presentation import session_metrics
 
@@ -129,6 +129,47 @@ def test_legacy_sessions_keep_totals_without_inventing_call_counts():
     assert metrics['usage']['total_tokens'] == 100
     assert metrics['usage']['untracked_turns'] == 1
     assert metrics['usage']['call_count'] == 0
+
+
+def test_web_can_read_and_continue_a_session_with_an_unknown_memory_version(tmp_path):
+    def factory(cfg):
+        return ResearchPipeline(cfg, client=standard_client(), searcher=FakeSearcher())
+
+    config = {"retrieval": {"corpus_dir": str(tmp_path / "corpus")}}
+    app = create_app(config, tmp_path / "data", pipeline_factory=factory)
+    with TestClient(app, headers=WEB_HEADERS) as web:
+        sid = web.post("/api/sessions").json()["id"]
+        url = f"/api/sessions/{sid}"
+        store = app.state.workspace.store
+        original = {"schema_version": 99, "facts": [{"text": "private"}]}
+        history = [{"role": "user", "content": "First question"}]
+        saved = json.dumps({"research_memory": original, "memory_mode": "on",
+                            "messages": history, "total_input_tokens": 12})
+        with store.connect() as db:
+            db.execute("UPDATE sessions SET state=? WHERE id=?", (saved, sid))
+        response = web.get(url)
+        assert response.status_code == 200 and "private" not in response.text
+        assert response.json()["metrics"]["usage"]["input_tokens"] == 12
+        assert response.json()["metrics"]["context"]["memory_unavailable"]
+        assert store.session(sid)["state"] == saved
+
+        for turn in range(2):
+            job = web.post(url + "/messages", json={"question": "Explain"})
+            result = wait_web_job(web, job.json())
+            assert result["status"] == "completed"
+            trace = result["result"]["trace"]
+            assert trace["status"] == ("degraded" if turn == 0 else "ok")
+            if turn == 0:
+                assert "记忆恢复" in json.dumps(trace, ensure_ascii=False)
+            state = json.loads(store.session(sid)["state"])
+            assert state["messages"][:1] == history and state["total_input_tokens"] > 12
+            assert state["memory_mode"] == "on"
+            assert state["unreadable_research_memory"] == original
+            assert state["research_memory"]["schema_version"] == 2
+            assert "private" not in json.dumps(state["research_memory"])
+            response = web.get(url)
+            assert not response.json()["metrics"]["context"]["memory_unavailable"]
+            assert "private" not in response.text
 
 
 def test_web_metrics_survive_restart_and_session_isolation(monkeypatch, tmp_path):

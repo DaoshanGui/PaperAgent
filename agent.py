@@ -42,6 +42,8 @@ class AgentState:
     citations: list[str] = field(default_factory=list)
     research_memory: dict[str, Any] = field(default_factory=dict)
     memory_mode: str = "compressed"
+    # Preserve an unreadable snapshot for recovery, outside prompts and public traces.
+    unreadable_research_memory: Any = field(default=None, repr=False)
 
 
 @dataclass

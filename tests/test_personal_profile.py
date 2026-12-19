@@ -47,6 +47,11 @@ def upload(web, text):
     "我是研究生，但别记住这件事。", "我的研究方向是机器学习吗？",
     "论文的研究问题是长对话的事实保真。", "研究问题是跨模型对齐。", "以后用哪个模型训练",
     "我的研究方向是什么时候确定的", "以后用新论文的办法怎么计算方差",
+    "我的研究问题是什么？有哪些相关论文？", "我的研究问题是不是没有价值？",
+    "我的研究问题是如何降低幻觉？这次不用保存，请找相关论文。",
+    "我的研究方向是多模态吗？有哪些入门论文？",
+    "我的研究问题是 RAG 吗？", "我的研究问题是什么时候提出的？",
+    "我的研究问题是？帮我推荐论文。",
 ])
 def test_reading_and_one_off_requests_never_change_the_profile(text):
     turn = parse_profile_turn(text)
@@ -117,6 +122,70 @@ def test_mixed_message_and_profile_use_in_a_new_session(tmp_path):
         chat(web, second, "删除我的回答偏好")
         chat(web, second, "这次详细解释 RAG")
         assert "这次详细解释 RAG" in model.calls[-1][1] and "以后回答简短一点" not in model.calls[-1][1]
+
+
+@pytest.mark.parametrize("statement, field, value", [
+    ("我的研究问题是在显存有限时，如何减少幻觉？", "question", "在显存有限时，如何减少幻觉？"),
+    ("请记住，我的研究问题是：如果不训练，能否减少幻觉？", "question", "如果不训练，能否减少幻觉？"),
+    ("我的研究问题是：检索能减少幻觉吗？", "question", "检索能减少幻觉吗？"),
+    ("我的研究方向是多模态，推荐系统和搜索。", "direction", "多模态，推荐系统和搜索"),
+])
+def test_internal_commas_and_explicit_research_questions_stay_in_the_profile(statement, field, value):
+    turn = parse_profile_turn(statement)
+    assert turn.local_only
+    change, = turn.changes
+    assert (change.field, change.value) == (field, value)
+
+
+@pytest.mark.parametrize("statement, field, value, question", [
+    ("请记住，我的研究问题是如何降低幻觉？", "question", "如何降低幻觉？", "有哪些相关论文？"),
+    ("我的研究方向是多模态，", "direction", "多模态", "有什么入门论文？"),
+])
+def test_mixed_research_question_routes_the_request_and_limits_profile_context(
+    tmp_path, statement, field, value, question
+):
+    scripted = standard_client()
+    calls = {}
+
+    class PaperModel:
+        def complete(self, stage, prompt):
+            calls[stage] = prompt
+            return scripted.complete(stage, prompt)
+
+    with workspace(tmp_path, PaperModel()) as web:
+        edit(web, "direction" if field == "question" else "question", "未提及的旧主题")
+        sid = web.post("/api/sessions").json()["id"]
+        result = chat(web, sid, statement + question)
+        entry = web.get("/api/profile").json()["fields"][field]
+        assert entry["value"] == value and entry["quote"] == statement.rstrip("，")
+        assert result["action"] == "answer" and result["references"][0]["paper_id"] == "p1"
+        assert question in calls["NLU"]
+        assert value in calls["NLU"]
+        assert value not in calls["Grounding"]
+        assert all("未提及的旧主题" not in prompt for prompt in calls.values())
+        state = json.loads(web.app.state.workspace.store.session(sid)["state"])
+        assert state["messages"][0]["content"] == question
+        assert value not in json.dumps(state["research_memory"], ensure_ascii=False)
+
+
+def test_mixed_research_question_needs_a_model_before_saving(tmp_path, monkeypatch):
+    monkeypatch.setattr("web.app.has_api_key", lambda cfg: False)
+    with workspace(tmp_path) as web:
+        sid = web.post("/api/sessions").json()["id"]
+        statement = "我的研究问题是如何降低幻觉？"
+        response = web.post(f"/api/sessions/{sid}/messages", json={"question": statement + "有哪些相关论文？"})
+        assert response.status_code == 409
+        assert not web.get("/api/profile").json()["fields"]
+        assert chat(web, sid, statement)["usage"]["call_count"] == 0
+        assert "如何降低幻觉" in chat(web, sid, "我的研究问题是什么？")["answer_html"]
+
+
+def test_multiple_profile_changes_stop_at_the_first_request():
+    turn = parse_profile_turn("我的研究方向是多模态，我的研究问题是如何对齐？以后回答简短。有哪些入门论文？再解释方法。")
+    assert [(change.field, change.value) for change in turn.changes] == [
+        ("direction", "多模态"), ("question", "如何对齐？"), ("preference", "以后回答简短"),
+    ]
+    assert turn.remaining == "有哪些入门论文？再解释方法。"
 
 
 def test_length_limit_is_atomic_and_visible_in_chat(tmp_path):

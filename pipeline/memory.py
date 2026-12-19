@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from pipeline.citations import CITATION_PATTERN
 from pipeline.usage import estimate_text_tokens
 
 MEMORY_MODES = frozenset({"off", "on", "compressed"})
@@ -22,6 +23,22 @@ _ACTIVE_FIELDS = {
     "citations": "citations",
 }
 _LIST_FIELDS = (*_ACTIVE_FIELDS, "verified_facts")
+
+
+def session_memory_mode(mode: object) -> str:
+    """Only saved sessions may fall back to the default mode."""
+    return mode if isinstance(mode, str) and mode in MEMORY_MODES else "compressed"
+
+
+def restore_session_memory(
+    value: object, mode: object = "compressed",
+) -> tuple[ResearchMemory, str | None]:
+    """Read a private snapshot without mutating it or accepting an unknown schema."""
+    mode = session_memory_mode(mode)
+    try:
+        return ResearchMemory.from_dict(value, mode), None
+    except (TypeError, ValueError) as exc:
+        return ResearchMemory(mode), f"{type(exc).__name__}: {exc}"
 
 
 def _marker(value: Any) -> str:
@@ -115,7 +132,7 @@ class ResearchMemory:
         for name in ("confirmed_papers", "verified_facts", "summary"):
             if not all(isinstance(item, dict) for item in getattr(self, name)):
                 raise TypeError(f"{name} items must be dictionaries")
-        for fact in self.verified_facts:
+        for fact in (*self.verified_facts, *self.summary):
             for name in ("source_chunk_ids", "source_paper_ids"):
                 sources = fact.get(name, [])
                 if not isinstance(sources, list) or not all(isinstance(item, str) for item in sources):
@@ -124,14 +141,14 @@ class ResearchMemory:
     @classmethod
     def from_dict(
         cls,
-        value: Mapping[str, Any] | None,
+        value: object,
         mode: str = "compressed",
     ) -> ResearchMemory:
         if value is not None and not isinstance(value, Mapping):
             raise TypeError("memory value must be a mapping or None")
-        payload = deepcopy(dict(value or {}))
-        if "schema_version" in payload and payload["schema_version"] != 2:
+        if value is not None and "schema_version" in value and value["schema_version"] != 2:
             raise ValueError("unsupported memory schema_version")
+        payload = deepcopy(dict(value or {}))
         if payload.get("schema_version") == 2 and not all(
             name in payload for name in ("active", "facts", "summary")
         ):
@@ -143,19 +160,32 @@ class ResearchMemory:
             for name, key in _ACTIVE_FIELDS.items():
                 payload[name] = active.get(key, [])
             payload["verified_facts"] = payload.pop("facts", [])
+        elif "facts" in payload:
+            raise ValueError("saved facts require an active memory section")
         elif isinstance(payload.get("verified_facts"), list):
             # Old excerpts are not audited answer claims. Preserve their provenance.
+            if not all(isinstance(item, Mapping) and isinstance(item.get("excerpt"), str)
+                       for item in payload["verified_facts"]):
+                raise TypeError("legacy facts require a text excerpt")
             payload["verified_facts"] = [
                 {"id": "legacy-" + hashlib.sha256(_marker(item).encode()).hexdigest()[:16],
-                 "text": item.get("excerpt", ""), "kind": "legacy_excerpt",
+                 "text": item["excerpt"], "kind": "legacy_excerpt",
                  "source_chunk_ids": [item["chunk_id"]] if item.get("chunk_id") else [],
                  "source_paper_ids": [item["paper_id"]] if item.get("paper_id") else [],
                  "created_turn": None, "last_used_turn": None}
-                for item in payload["verified_facts"] if isinstance(item, Mapping)
+                for item in payload["verified_facts"]
             ]
         payload["mode"] = mode
         allowed = set(cls.__dataclass_fields__)
-        return cls(**{key: item for key, item in payload.items() if key in allowed})
+        memory = cls(**{key: item for key, item in payload.items() if key in allowed})
+        # Prompt projections index these fields directly, even on the first follow-up.
+        for paper in memory.confirmed_papers:
+            if not all(isinstance(paper.get(key), str) for key in ("paper_id", "title")):
+                raise TypeError("saved papers require a paper_id and title")
+        for entry in (*memory.verified_facts, *memory.summary):
+            if not isinstance(entry.get("text"), str):
+                raise TypeError("saved facts and summaries require text")
+        return memory
 
     def _traceable_values(
         self,
@@ -301,7 +331,7 @@ class ResearchMemory:
             text = claim.get("text")
             if not isinstance(text, str) or not text.strip() or text not in answer:
                 continue
-            refs = re.findall(r"\[([^\[\]/\s]+)/([^\[\]/\s]+)\]", text)
+            refs = CITATION_PATTERN.findall(text)
             if not refs or any(chunk not in citations or chunk not in evidence
                                or evidence[chunk]["paper_id"] != paper for paper, chunk in refs):
                 continue

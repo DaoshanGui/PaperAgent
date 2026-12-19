@@ -196,6 +196,7 @@ def cmd_clear(_args: str, state, _config) -> bool:
     state.retrieval_state.clear()
     state.citations.clear()
     state.research_memory = {}
+    state.unreadable_research_memory = None
     state.turn_count = 0
     ok("Conversation cleared.")
     return True
@@ -275,6 +276,7 @@ def cmd_save(args: str, state, _config) -> bool:
         "retrieval_state": state.retrieval_state,
         "citations": state.citations,
         "research_memory": state.research_memory,
+        "unreadable_research_memory": state.unreadable_research_memory,
         "memory_mode": state.memory_mode,
         "turn_traces": [trace.to_dict() for trace in state.turn_traces],
     }
@@ -301,6 +303,7 @@ def cmd_load(args: str, state, _config) -> bool:
         err(f"File not found: {path}")
         return True
     data = json.loads(path.read_text())
+    from pipeline.memory import session_memory_mode
     from pipeline.trace import TurnTrace
     try:
         traces = data.get("turn_traces", [])
@@ -317,9 +320,10 @@ def cmd_load(args: str, state, _config) -> bool:
     state.semantic_state = dict(data.get("semantic_state", {}) or {})
     state.retrieval_state = dict(data.get("retrieval_state", {}) or {})
     state.citations = list(data.get("citations", []) or [])
-    state.research_memory = dict(data.get("research_memory", {}) or {})
-    memory_mode = data.get("memory_mode", "compressed")
-    state.memory_mode = memory_mode if memory_mode in {"off", "on", "compressed"} else "compressed"
+    # Leave the wire value intact until the shared session reader can diagnose it.
+    state.research_memory = data.get("research_memory", {})
+    state.unreadable_research_memory = data.get("unreadable_research_memory")
+    state.memory_mode = session_memory_mode(data.get("memory_mode"))
     state.turn_traces = restored_traces
     ok(f"Session loaded from {path} ({len(state.messages)} messages)")
     return True

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from pipeline.citations import format_references
 from pipeline.client import NativeProviderClient
 from pipeline.discovery import select_papers
-from pipeline.memory import MEMORY_MODES, ResearchMemory
+from pipeline.memory import restore_session_memory
 from pipeline.profile import generation_guidance, parse_profile_turn, requested_focus
 from pipeline.stages import (
     CompletionClient,
@@ -281,6 +281,7 @@ class ResearchPipeline:
             raise TypeError("user_message must be a string")
         trace = TurnTrace(state.turn_count, user_message)
         profile = {}
+        focus = {}
         if self.profile_store is not None:
             turn = parse_profile_turn(user_message)
             profile, notice, answer = turn.apply(self.profile_store)
@@ -292,6 +293,7 @@ class ResearchPipeline:
                 state.turn_traces.append(trace)
                 return PipelineResult(answer, [], "meta", "answer", [], trace, usage=summarize_usage([]))
             user_message = turn.remaining
+            focus = requested_focus(profile, user_message, turn.changes)
         history = list(state.messages)
         usage_start = len(getattr(self.client, "usage_calls", []))
         token_before = (
@@ -299,19 +301,9 @@ class ResearchPipeline:
             int(getattr(self.client, "output_tokens", 0) or 0),
         )
 
-        memory_error: str | None = None
-        try:
-            memory = ResearchMemory.from_dict(state.research_memory, state.memory_mode)
-        except Exception as exc:  # noqa: BLE001 - corrupted persisted state is recoverable
-            memory_error = (
-                f"Invalid research memory was reset: {type(exc).__name__}: {exc}"
-            )
-            recovered_mode = (
-                state.memory_mode if state.memory_mode in MEMORY_MODES else "compressed"
-            )
-            memory = ResearchMemory(mode=recovered_mode)
+        memory, memory_error = restore_session_memory(state.research_memory, state.memory_mode)
         memory_context = memory.context()
-        if focus := requested_focus(profile, user_message):
+        if focus:
             memory_context["user_declared_focus"] = focus
 
         guard_fallback = {
@@ -455,7 +447,7 @@ class ResearchPipeline:
             lambda: self.generate.run(
                 user_message, nlu, reflection, evidence, history=history,
                 context=self._question_context(user_message, history, nlu, memory_context),
-                profile_guidance=generation_guidance(profile, user_message),
+                profile_guidance=generation_guidance(profile, user_message, focus=focus),
             ),
             generated_fallback,
         )
@@ -497,7 +489,7 @@ class ResearchPipeline:
             memory_trace = trace.stages[-1]
             if memory_trace.status == "ok":
                 memory_trace.status = "degraded"
-            memory_trace.error = memory_error
+            memory_trace.error = f"Invalid research memory was reset: {memory_error}"
             memory_trace.meta["recovered_from_invalid_state"] = True
 
         retrieval_state: dict[str, Any]
@@ -530,6 +522,8 @@ class ResearchPipeline:
         state.semantic_state = dict(nlu)
         state.retrieval_state = retrieval_state
         state.citations = citations
+        if memory_error is not None:
+            state.unreadable_research_memory = state.research_memory
         state.research_memory = memory_value
         state.memory_mode = memory.mode
         state.messages.extend(

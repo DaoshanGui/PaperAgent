@@ -151,7 +151,8 @@ function renderSessionMetrics(metrics) {
   grid.append(metric('累计输入 Token', tokenNumber(usage.input_tokens)),
     metric('累计输出 Token', tokenNumber(usage.output_tokens)),
     metric('已记录模型调用', `${tokenNumber(usage.call_count)} 次`));
-  const memory = context.memory_mode === 'off' ? '会话记忆已关闭'
+  const memory = context.memory_unavailable ? '旧会话记忆无法读取，续问时会单独保留原数据'
+    : context.memory_mode === 'off' ? '会话记忆已关闭'
     : `会话记忆约 ${tokenNumber(context.memory_tokens)} Token${context.memory_budget ? `，压缩阈值 ${tokenNumber(context.memory_budget)} Token` : ''}`;
   const content = $('session-metrics-content');
   content.replaceChildren(grid,

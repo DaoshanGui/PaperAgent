@@ -5,10 +5,11 @@ from typing import Any
 
 from agent import AgentState
 from nano_claude import cmd_clear, cmd_config, cmd_load, cmd_save, handle_slash, repl
+from pipeline.orchestrator import ResearchPipeline
 from pipeline.trace import TurnTrace
 from research_cli import corpus_payload, memory_payload, trace_payload
 from retrieval.chunking import write_chunks
-from tests.support import allow_guard, supported_audit
+from tests.support import allow_guard, standard_client, supported_audit
 
 EVIDENCE = {
     "chunk_id": "c1",
@@ -228,6 +229,7 @@ def test_mock_provider_repl_runs_pipeline_without_double_counting_tokens(
 
 def test_clear_resets_all_research_conversation_state() -> None:
     state = AgentState(
+        unreadable_research_memory={"schema_version": 99},
         messages=[{"role": "user", "content": "question"}],
         turn_count=1,
         turn_traces=[_complete_trace(0)],
@@ -245,6 +247,44 @@ def test_clear_resets_all_research_conversation_state() -> None:
     assert state.retrieval_state == {}
     assert state.citations == []
     assert state.research_memory == {}
+    assert state.unreadable_research_memory is None
+
+
+def test_load_damaged_session_diagnoses_once_and_preserves_original_on_save(tmp_path):
+    path = tmp_path / "older.json"
+    raw = ["private unreadable memory"]
+    history = [{"role": "user", "content": "Earlier question"}]
+    path.write_text(
+        json.dumps(
+            {
+                "messages": history,
+                "total_input_tokens": 12,
+                "research_memory": raw,
+                "memory_mode": [],
+            }
+        )
+    )
+    state = AgentState()
+    assert cmd_load(str(path), state, {})
+    diagnostic = memory_payload(state)
+    assert diagnostic["error"] and diagnostic["mode"] == "compressed"
+    assert "private" not in json.dumps(diagnostic)
+    assert state.total_input_tokens == 12 and state.messages == history
+
+    result = ResearchPipeline(client=standard_client(), searcher=FakeSearcher()).run(
+        "Explain", state
+    )
+    assert result.trace.stages[-1].meta["recovered_from_invalid_state"]
+    assert "private" not in json.dumps(result.trace.to_dict())
+    assert memory_payload(state)["error"] is None
+    assert state.messages[:1] == history and state.total_input_tokens > 12
+    assert cmd_save(str(path), state, {})
+    loaded = AgentState()
+    assert cmd_load(str(path), loaded, {})
+    assert loaded.unreadable_research_memory == raw
+    assert loaded.research_memory["facts"][0]["source_chunk_ids"] == ["c1"]
+    assert handle_slash("/memory off", loaded, {})
+    assert loaded.unreadable_research_memory is None
 
 
 def test_session_round_trip_preserves_research_state(tmp_path, capsys) -> None:

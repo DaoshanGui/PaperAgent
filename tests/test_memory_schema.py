@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from eval.run_evaluation import _retained_memory_items
-from pipeline.memory import ResearchMemory
+from pipeline.memory import ResearchMemory, restore_session_memory
 from pipeline.stages import MemoryStage
 
 EVIDENCE = [{"paper_id": "p1", "chunk_id": "c1", "title": "Paper One",
@@ -77,6 +77,31 @@ def test_refusal_does_not_commit_claims_even_with_a_stale_successful_audit():
     assert update(ResearchMemory("on"), reflect={"action": "refuse"})["facts"] == []
 
 
+@pytest.mark.parametrize("claim", [
+    "Wrong paper [p1/c1] [ p9 / c1 ]",
+    "Unknown chunk [p1 / c1] [p1 / c9]",
+    "Broken link [p1 /\nc1]",
+    "Display number [1]",
+])
+def test_all_sources_in_a_claim_must_match_cited_evidence(claim):
+    assert update(ResearchMemory("on"), generated(claim))["facts"] == []
+
+
+def test_mixed_formats_keep_all_sources_once_and_require_the_final_citations():
+    claim = "Comparison [p2/c2] [ p1 / c1 ] [p2 / c2]"
+    output = generated(claim)
+    evidence = [*EVIDENCE, {**EVIDENCE[0], "paper_id": "p2", "chunk_id": "c2", "title": "Paper Two"}]
+    memory = ResearchMemory("on")
+    memory.update(user_message="Compare", nlu={}, evidence=evidence,
+                  citations=["c1"], generated=output)
+    assert not memory.verified_facts
+    memory.update(user_message="Compare", nlu={}, evidence=evidence,
+                  citations=["c2", "c1"], generated=output)
+    fact, = memory.verified_facts
+    assert fact["source_chunk_ids"] == ["c1", "c2"]
+    assert fact["source_paper_ids"] == ["p1", "p2"]
+
+
 def test_legacy_session_migrates_without_claiming_excerpts_are_verified():
     old = {"entities": ["Paper One"], "confirmed_papers": [
         {"paper_id": "p1", "title": "Paper One"}], "verified_facts": [
@@ -96,6 +121,22 @@ def test_legacy_session_migrates_without_claiming_excerpts_are_verified():
     assert ResearchMemory.from_dict(saved, "on").to_dict() == saved
     assert old == snapshot
     assert "verified_facts" not in saved  # No duplicate authoritative wire format.
+
+
+def test_session_recovery_does_not_relax_the_schema_or_drop_valid_legacy_data():
+    unknown = {"schema_version": 99, "entities": ["private"]}
+    with pytest.raises(ValueError, match="unsupported"):
+        ResearchMemory.from_dict(unknown)
+    recovered, error = restore_session_memory(unknown, "off")
+    assert error and "private" not in error
+    assert recovered.mode == "off" and not recovered.entities
+
+    legacy = {"entities": ["Paper One"], "verified_facts": [
+        {"paper_id": "p1", "chunk_id": "c1", "excerpt": "Older excerpt"}]}
+    migrated, error = restore_session_memory(legacy, ["invalid mode"])
+    assert error is None and migrated.mode == "compressed"
+    assert migrated.entities == ["Paper One"]
+    assert migrated.verified_facts[0]["kind"] == "legacy_excerpt"
 
 
 def test_new_task_resets_focus_but_retains_history_and_follow_up_keeps_focus():

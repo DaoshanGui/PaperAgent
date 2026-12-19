@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import time
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pipeline.citations import CITATION_PATTERN
 from pipeline.memory import ResearchMemory
 
 if TYPE_CHECKING:
@@ -262,7 +262,7 @@ class SemanticMemoryCompressor:
             text, ids = group["text"], group["input_ids"]
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("summary text must be nonempty")
-            if re.search(r"\[[^\[\]/\s]+/[^\[\]/\s]+\]", text):
+            if CITATION_PATTERN.search(text):
                 raise ValueError(
                     "inline citations are not allowed; sources are attached by code"
                 )

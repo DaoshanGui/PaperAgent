@@ -112,6 +112,11 @@ def test_api_success_is_atomic_smaller_and_preserves_provenance_and_recent_facts
         },
         {
             "summaries": [
+                {"text": "claim [ fake \t/ chunk ]", "input_ids": ["m0", "m1"]}
+            ]
+        },
+        {
+            "summaries": [
                 {
                     "text": "claim",
                     "input_ids": ["m0", "m1"],
