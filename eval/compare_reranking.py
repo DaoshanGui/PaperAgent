@@ -128,7 +128,7 @@ def main():
         from config import load_config
         from local_env import load_local_env
         from pipeline.client import NativeProviderClient
-        from pipeline.stages import structured_completion
+        from pipeline.structured import structured_completion
         load_local_env()
         config = {**load_config(), 'model': plan['judge'], 'temperature': 0, 'thinking': False, 'max_tokens': 1024}
         budget = JudgeBudget(args.output_dir / 'usage', args.budget_yuan)

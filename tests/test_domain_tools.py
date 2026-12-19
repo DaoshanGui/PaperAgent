@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import runpy
 
 import retrieval.hybrid_search as hybrid
+import tool_registry
 import tools  # noqa: F401 - importing registers built-in and domain ToolDefs
 from tool_registry import execute_tool, get_tool_schemas
 
@@ -34,3 +36,21 @@ def test_tool_exception_is_an_error_string(monkeypatch):
     assert execute_tool("search_papers", {"query": "q"}, {}).startswith(
         "Error: tool 'search_papers' failed: RuntimeError: offline"
     )
+
+
+def test_builtin_tools_register_once_in_original_order(monkeypatch):
+    names = []
+
+    class Registry(dict):
+        def __setitem__(self, name, tool):
+            names.append(name)
+            super().__setitem__(name, tool)
+
+    registry = Registry()
+    monkeypatch.setattr(tool_registry, "_registry", registry)
+    module = runpy.run_path(tools.__file__)
+    assert names == [
+        "Read", "Write", "Edit", "Bash", "Glob", "Grep",
+        "search_papers", "retrieve_chunk", "WebFetch", "WebSearch", "rerank",
+    ]
+    assert module["TOOL_SCHEMAS"] == [registry[name].schema for name in names[:-1]]

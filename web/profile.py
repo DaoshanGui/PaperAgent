@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from pipeline.profile import Change, MAX_LENGTH, ProfileField
 from pipeline.prompt_context import prompt_json
-from pipeline.stages import parse_json_object
+from pipeline.structured import parse_json_object
 from web.store import ProfileChanged, dumps
 
 WINDOW = 4000

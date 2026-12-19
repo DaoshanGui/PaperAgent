@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Optional
 
+from domain_tools import RETRIEVE_SCHEMA, SEARCH_SCHEMA, domain_tool_defs
 from tool_registry import ToolDef, register_tool
 from tool_registry import execute_tool as _registry_execute
 
@@ -102,53 +103,8 @@ TOOL_SCHEMAS = [
             "required": ["pattern"],
         },
     },
-    {
-        "name": "search_papers",
-        "description": (
-            "在论文语料库中检索与查询最相关的证据片段。内部执行\"稠密检索(BGE-M3)+"
-            "稀疏检索(BM25)召回 -> RRF融合排序 -> Cross-Encoder精排\"完整三阶段流程，"
-            "返回排好序的证据片段及来源（论文标题、章节、chunk_id）。"
-            "query必须是独立、脱离对话上下文也能理解的完整问题——如果用户原话包含"
-            "代词或指代（如'这篇论文'、'刚才提到的方法'），请先把它改写成完整问题"
-            "再调用本工具。"
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "独立完整的检索查询，不含未消解的代词或指代",
-                },
-                "top_k": {
-                    "type": "integer",
-                    "description": "返回的证据片段数量，默认5",
-                },
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "retrieve_chunk",
-        "description": (
-            "按chunk_id取回某个证据片段的完整内容，并带上同一篇论文里前后相邻的"
-            "chunk扩展上下文。用于search_papers返回的证据片段因为分块边界切得不巧、"
-            "需要看更完整上下文的场景，不用于首次检索。"
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "chunk_id": {
-                    "type": "string",
-                    "description": "search_papers返回结果里的chunk_id",
-                },
-                "context": {
-                    "type": "integer",
-                    "description": "在目标chunk前后各扩展几个相邻chunk，默认1",
-                },
-            },
-            "required": ["chunk_id"],
-        },
-    },
+    SEARCH_SCHEMA,
+    RETRIEVE_SCHEMA,
     {
         "name": "WebFetch",
         "description": "Fetch a URL and return its text content (HTML stripped).",
@@ -385,46 +341,6 @@ def _websearch(query: str) -> str:
         return f"Error: {e}"
 
 
-def _search_papers(query: str, top_k: int = 5) -> str:
-    # 延迟到函数内部import：retrieval.hybrid_search会一路引入sentence-transformers/faiss/
-    # torch这些重依赖，只有真正调用search_papers时才需要，避免只用编程工具（Read/Bash等）
-    # 的场景也被迫加载这些重量级的检索栈——和下面_webfetch里"函数内部import httpx"是同一个理由
-    from retrieval.hybrid_search import search_papers
-
-    query = (query or "").strip()
-    if not query:
-        return "Error: query is empty"
-
-    results = search_papers(query, top_k=top_k)
-    if not results:
-        return "(no relevant chunks found)"
-
-    lines = []
-    for i, r in enumerate(results):
-        lines.append(
-            f"[{i+1}] paper={r['title']} section={r['section']} "
-            f"chunk_id={r['chunk_id']} score={r['score']:.3f}\n{r['text']}\n"
-        )
-    return "\n".join(lines)
-
-
-def _search_papers_tool(params: dict, config: dict) -> str:
-    return _search_papers(params.get("query", ""), top_k=params.get("top_k", 5))
-
-
-def _retrieve_chunk_tool(params: dict, config: dict) -> str:
-    from retrieval.hybrid_search import retrieve_chunk
-
-    chunk_id = (params.get("chunk_id") or "").strip()
-    if not chunk_id:
-        return "Error: chunk_id is empty"
-
-    result = retrieve_chunk(chunk_id, context=params.get("context", 1))
-    if result is None:
-        return f"Error: chunk_id '{chunk_id}' not found"
-    return f"paper={result['title']} section={result['section']}\n{result['text']}"
-
-
 # ── Dispatcher (backward-compatible wrapper) ──────────────────────────────
 
 def execute_tool(
@@ -466,10 +382,7 @@ def execute_tool(
 
 def _register_builtins() -> None:
     """Register all built-in tools into the central registry."""
-    # 按name查schema，而不是像早期版本那样写死TOOL_SCHEMAS[0]/[1]/...这类位置下标——
-    # Phase 0清理过一次因为在TOOL_SCHEMAS列表中间插入了新条目、把后面所有下标顶歪导致
-    # import直接崩溃的bug，根源就是这种"表的顺序和下标一一对应"的脆弱写法。这里用一个
-    # {name: schema}的字典按名字查，往TOOL_SCHEMAS任何位置插入新工具都不会影响其它工具。
+    domain = domain_tool_defs()
     schema_by_name = {s["name"]: s for s in TOOL_SCHEMAS}
 
     # 每个 ToolDef = 一个工具的"登记条目"：
@@ -527,20 +440,8 @@ def _register_builtins() -> None:
             read_only=True,  # 搜索内容，只读
             concurrent_safe=True,
         ),
-        ToolDef(
-            name="search_papers",
-            schema=schema_by_name["search_papers"],
-            func=_search_papers_tool,
-            read_only=True,        # 只读检索，不修改任何状态
-            concurrent_safe=True,  # 检索本身无副作用，可以和别的工具并行跑
-        ),
-        ToolDef(
-            name="retrieve_chunk",
-            schema=schema_by_name["retrieve_chunk"],
-            func=_retrieve_chunk_tool,
-            read_only=True,
-            concurrent_safe=True,
-        ),
+        domain["search_papers"],
+        domain["retrieve_chunk"],
         ToolDef(
             name="WebFetch",
             schema=schema_by_name["WebFetch"],
@@ -555,13 +456,10 @@ def _register_builtins() -> None:
             read_only=True,
             concurrent_safe=True,
         ),
+        domain["rerank"],
     ]
     for td in _tool_defs:  # 遍历每个 ToolDef，登记进注册表
         register_tool(td)
 
 
 _register_builtins()
-
-# Domain tools overwrite the legacy wrappers with validated, stable JSON outputs.
-from domain_tools import register_domain_tools
-register_domain_tools()

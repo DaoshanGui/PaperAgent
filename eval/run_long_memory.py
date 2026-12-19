@@ -20,6 +20,7 @@ from eval.checkpoints import experiment_identity, fingerprint, prepare_run
 from eval.datasets import read_jsonl
 from eval.execution import execution_record
 from eval.long_memory_data import DEFAULT_DATA, validate
+from pipeline.citations import CITATION_PATTERN
 from pipeline.client import NativeProviderClient
 from pipeline.context_budget import ContextBudget
 from pipeline.memory import ResearchMemory
@@ -315,6 +316,7 @@ def run_dialogue(
                     )
                     if not isinstance(answer, str) or not answer.strip():
                         raise ValueError("empty probe answer")
+                    cited = set(CITATION_PATTERN.findall(answer))
                     # Diagnostic probes do not refresh target facts or reinsert their answers.
                     history.extend(
                         [
@@ -337,6 +339,12 @@ def run_dialogue(
                 assert pipeline is not None
                 result = pipeline.run(row["query"], state)
                 answer = result.answer
+                # Display numbers are paper-level. Score the bound passages for each occurrence.
+                cited = {
+                    (citation.paper_id, chunk_id)
+                    for citation in result.citation_instances
+                    for chunk_id in citation.chunk_ids
+                }
                 record["trace"] = result.trace.to_dict()
                 record["pipeline_trace_status"] = result.trace.status
                 record.update(execution_record(result.trace))
@@ -364,7 +372,7 @@ def run_dialogue(
                         judge_error=f"{type(exc).__name__}: {exc}",
                     )
                 record["gold_citation_coverage"] = sum(
-                    f"[{r['paper_id']}/{r['chunk_id']}]" in answer
+                    (r["paper_id"], r["chunk_id"]) in cited
                     for r in row["references"]
                 ) / len(row["references"])
         except Exception as exc:  # noqa: BLE001 - stop and mark dependent turns, never silently skip

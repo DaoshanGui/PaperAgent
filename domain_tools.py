@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 from retrieval.config import RetrievalConfig
-from tool_registry import ToolDef, register_tool
+from tool_registry import ToolDef
 
 SEARCH_SCHEMA = {
     "name": "search_papers",
@@ -95,7 +95,12 @@ def _rerank(params: dict, runtime: dict) -> str:
     return _json({"results": [{"chunk_id": chunk_id, "score": score} for chunk_id, score in ranked]})
 
 
-def register_domain_tools() -> None:
-    register_tool(ToolDef("search_papers", SEARCH_SCHEMA, _search, read_only=True, concurrent_safe=True))
-    register_tool(ToolDef("retrieve_chunk", RETRIEVE_SCHEMA, _retrieve, read_only=True, concurrent_safe=True))
-    register_tool(ToolDef("rerank", RERANK_SCHEMA, _rerank, read_only=True, concurrent_safe=True))
+def domain_tool_defs() -> dict[str, ToolDef]:
+    return {
+        schema["name"]: ToolDef(schema["name"], schema, handler, read_only=True, concurrent_safe=True)
+        for schema, handler in (
+            (SEARCH_SCHEMA, _search),
+            (RETRIEVE_SCHEMA, _retrieve),
+            (RERANK_SCHEMA, _rerank),
+        )
+    }

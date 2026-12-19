@@ -411,3 +411,28 @@ def test_dry_run_never_loads_credentials_or_creates_output(tmp_path, monkeypatch
     )
     runner.main()
     assert not (tmp_path / "absent").exists()
+
+
+@pytest.mark.parametrize("suite", ["replay", "e2e"])
+def test_long_memory_counts_verified_sources_after_numbering(suite):
+    row = next(r for r in build() if r["probe"])
+    row["references"] = [
+        {**EVIDENCE, "support_quote": "The method is supported", "paper_id": paper}
+        for paper in ("p1", "different")
+    ]
+
+    class ProbeClient(Client):
+        def complete(self, stage, prompt):
+            assert stage == "LongMemoryProbe"
+            return "The method is supported [ p1 / c1 ]"
+
+    judge = Client()
+    (record,) = run_dialogue(
+        [row], variant="on", suite=suite, strategy="legacy", judge=judge,
+        client=standard_client() if suite == "e2e" else ProbeClient(),
+        searcher=FakeSearcher([[EVIDENCE]]), retrieval=RetrievalConfig(),
+    )
+    assert record["status"] == record["judge_status"] == "ok"
+    if suite == "e2e":
+        assert "[1]" in record["answer"]
+    assert record["gold_citation_coverage"] == 0.5

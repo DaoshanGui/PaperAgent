@@ -10,7 +10,7 @@ from eval.checkpoints import experiment_identity, prepare_run
 from eval.datasets import read_jsonl, write_jsonl
 from eval.run_rebuild import MODEL_CONFIG, CachedClient
 from local_env import load_local_env
-from pipeline.stages import structured_completion
+from pipeline.structured import structured_completion
 from retrieval.config import RetrievalConfig
 from retrieval.hybrid_search import HybridSearcher
 from retrieval.query import SPARSE_QUERY_INSTRUCTION, english_sparse_query
