@@ -409,3 +409,53 @@ python -m eval.run_token_efficiency summarize --output-dir eval/results/token-co
 公开结果也受每题标注数量影响。E5-base-v2 在 SciFact（300 题、平均 1.1 篇相关文档）的 Recall@5 为 79.49%，在 NFCorpus（323 题、平均 38.2 篇）为 13.17%。两个公开任务按文档计数，本项目按论文内的段落计数。[E5 模型卡](https://huggingface.co/intfloat/e5-base-v2/blob/main/README.md?code=true) · [BEIR 数据集统计](https://github.com/beir-cellar/beir/wiki/Datasets-available)
 
 问答用量对照覆盖 38 组对话、220 轮，两版使用相同证据。平均每轮输入和输出合计从 15,259 Token 降至 10,164 Token，通过质量与依据检查的轮次从 196 增至 203。在应当作答的 182 轮里，误拒从 10 轮增至 17 轮。
+
+## 第九阶段证据评测
+
+### 1. 怎样读分数
+
+| 指标 | 每题通过条件 |
+|---|---|
+| `hit@5` | 前五条中有任一标注段落 ID，延续第一阶段口径 |
+| `chunk_all@5` | 包含全部标注段落 ID |
+| `paper_all@5` | 覆盖全部目标论文 |
+| `quote_all@5` | 每个目标均有同篇的一个段落包含完整标注引文，允许重叠切块，不跨段拼接 |
+| `all_supported` | 每条参考结论都得到同篇证据的语义支持，并且模型给出的所有引文可逐字定位 |
+
+原文比较基于已索引的规范化正文，区分大小写。预测的 `sources` 保存首次命中的排名、段落、起止字符位置。`quote_hit` 表示任一目标命中，`quote_fraction` 对每题的目标覆盖比例取平均。指标在 1、5、10 三个截点分别报告，`_all_requested` 以全体请求为分母，未标注、失败、跳过仍计入分母。没有可评样本时条件指标为 null。
+
+语义判定针对检索证据能否支持参考结论。它没有检查正式 Agent 的最终回答，也不替代已有的引用审核。评测给裁判提供问题、独立结论和对应论文在前五名中的片段。片段按 ID 的摘要排序，不提供段落标识、排名、检索策略或标注引文。允许同篇多段共同支持，数值、限定条件和比较必须完整。模型可给出支持、矛盾或证据不足。引用越界、虚构原文、遗漏子项或格式错误均算失败。单模型判定尚未经人工校准，与原文覆盖分开报告。
+
+### 2. 复算流程
+
+使用锁定依赖、CPU 和已有模型缓存。R 走 `make baseline`，保留第一阶段逐题校验，同时用 [v1 基线](../eval/baselines/evidence_v1.json)核对前十名摘要并从正文逐项重算证据位置和汇总。复核旧版缺少来源字段的结果仍可用 `make verify-baseline`。
+
+[H 题集](../eval/holdout_v1/README.md)与主语料隔离。先核对版本、题目和论文分离，再准备到一个新目录。若 PDF 已在本地，去掉 `--download`。版本、PDF、分段结果和证据区间须全部通过校验。仅 `prepare --download` 会访问 arXiv。
+
+```bash
+python -m eval.holdout validate
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m eval.holdout prepare --sources eval/results/sources --download \
+  --corpus-dir eval/results/h-corpus --cache-dir .cache/models
+make check-holdout HOLDOUT_DIR=eval/results/h-corpus OUTPUT_DIR=eval/results/h-01
+python -m eval.verify_evidence --suite holdout --corpus-dir eval/results/h-corpus \
+  --predictions eval/results/h-01
+```
+
+### 3. 可选语义判定
+
+默认离线，读取已有目录的原始收据，重新构造问题、校验输入指纹并复算判定。新增在线判定需在以下命令后追加 `--online --max-requests 28`，使用新收据目录和本地 DeepSeek 密钥。R 改为 `--suite R --corpus-dir corpus` 并提供对应的排名、独立收据目录和 100 次预算。每题最多一次请求，禁用自动重试和重定向。仅允许固定公开题集和已校验正文，在线请求前先写序号。首测不覆盖。出现失败或跳过时依然输出分母，进程返回非零，方便检查失败样本。
+
+```bash
+python -m eval.judge_evidence --suite holdout --corpus-dir eval/results/h-corpus \
+  --predictions eval/results/h-01 --receipts eval/results/h-judge-01
+```
+
+### 4. v1 首轮结果
+
+| 题集 | 题数 | 前五段含任一目标 ID | ID 齐全 | 原文齐全 | 语义完整支持 | 判定有效 |
+|---|---:|---:|---:|---:|---:|---:|
+| 开发 R | 100 | 65 | 65 | 69 | 86 | 99 |
+| 留出 H | 28 | 18 | 15 | 15 | 17 | 28 |
+
+固定 `hybrid_rerank`。R 的四次额外原文命中为 R-002、R-032、R-047、R-060。另有 17 道题缺少标注引文但其他片段得到语义支持。R-010 的裁判引文无法逐字定位，计作失败。H 的 32 条参考结论中 21 条得到支持。两组共 128 次请求，计量 193,223 token。以上仅用于同集比较，不能推断真实问答准确率。

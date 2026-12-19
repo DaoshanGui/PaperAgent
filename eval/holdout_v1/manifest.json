@@ -1,0 +1,54 @@
+{
+  "papers": [
+    {
+      "paper_id": "dpr",
+      "title": "Dense Passage Retrieval for Open-Domain Question Answering",
+      "arxiv": "2004.04906v3",
+      "pdf_sha256": "3e67fc1a9977715acf722d85f0b7d124b03715e975f6310a4d6c12094190912f"
+    },
+    {
+      "paper_id": "rag",
+      "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+      "arxiv": "2005.11401v4",
+      "pdf_sha256": "23e3249e9a1e75418d82efecab0ea8c4d033b89c93742f63208d47ce01f21233"
+    },
+    {
+      "paper_id": "lostmid",
+      "title": "Lost in the Middle: How Language Models Use Long Contexts",
+      "arxiv": "2307.03172v3",
+      "pdf_sha256": "653b29619eae2ae4b361d7bdcdc06db4bedcb1b0eabe31814036beca8c1af0b1"
+    },
+    {
+      "paper_id": "react",
+      "title": "ReAct: Synergizing Reasoning and Acting in Language Models",
+      "arxiv": "2210.03629v3",
+      "pdf_sha256": "f285b0971ae4a790e402fb93966bed3adde2cf0a04977d08b2b40d6ab0cace69"
+    },
+    {
+      "paper_id": "cot",
+      "title": "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models",
+      "arxiv": "2201.11903v6",
+      "pdf_sha256": "7d9f878c23b460e4566aa4ec9201b1abfb3b8faefb2b1356e411cb90fef72a12"
+    },
+    {
+      "paper_id": "consistency",
+      "title": "Self-Consistency Improves Chain of Thought Reasoning in Language Models",
+      "arxiv": "2203.11171v4",
+      "pdf_sha256": "1a49ce0373afc89d2d6e97fb1aa8230f6b818c70590d732a3187f753f4df6aba"
+    },
+    {
+      "paper_id": "tot",
+      "title": "Tree of Thoughts: Deliberate Problem Solving with Large Language Models",
+      "arxiv": "2305.10601v2",
+      "pdf_sha256": "79c5237e3f63953a73f2b0d6894327702ee1f7e981450c251bb1b5cb4f8d7b8f"
+    },
+    {
+      "paper_id": "fid",
+      "title": "Leveraging Passage Retrieval with Generative Models for Open Domain Question Answering",
+      "arxiv": "2007.01282v2",
+      "pdf_sha256": "f1ee7e927c3fb31beb2146f8c205692a91b40dadd65d80e025c6686e4d430953"
+    }
+  ],
+  "chunks_sha256": "1571cf72c9a993810a2686d9d157f7b2f6a073c23c3070acda0a737b12749767",
+  "questions_sha256": "5a06f55478c48de912adde7c1e506fa255bb6b4b463d43fda39c7d21bc78bed5"
+}

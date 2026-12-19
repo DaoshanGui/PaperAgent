@@ -61,6 +61,8 @@ python nano_claude.py --model deepseek-flash
 
 ## 评测与设计
 
+第九阶段增加[原文覆盖、语义支持和独立留出集](docs/evaluation.md#第九阶段证据评测)。`make baseline` 保留 R 的三组旧排名，同时复查同篇原文证据。`python -m eval.holdout validate` 可以离线检查独立题集。付费判定需要显式开启。
+
 开发入口见[系统架构](docs/architecture.md)和[开发与回退指南](docs/development.md)。[第八阶段回归](docs/evaluation.md#第八阶段回归)区分全库检索、正式 Agent 条件回放和 DeepSeek 在线小样本。在线首测发现完整回答可能因为空缺失项而中断。修复后两道失败题已单独复核，完整样本分数仍保留首次结果。
 
 有公开示例库时，可运行 `make check-compression` 检查六组长对话中每次保存恢复后的事实、来源和压缩效果。用 `make check-migration SOURCE_ROOT=旧版源码路径` 在临时目录演练升级和回退。这两项均不请求付费模型。

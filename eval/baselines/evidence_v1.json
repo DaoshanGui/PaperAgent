@@ -1,0 +1,42 @@
+{
+  "R": {
+    "dense": {
+      "top10_sha256": "48eafa5b9390d26d231a0ed0c7f64a768365cf1405f5927c9916fa1089b3ad52",
+      "paper_all@5": 99,
+      "chunk_all@5": 57,
+      "quote_all@5": 60
+    },
+    "hybrid": {
+      "top10_sha256": "e3156bfcd99b95cbf04e57e86389774e2f76a8d1ff8798e54c759bdf19dc6e2e",
+      "paper_all@5": 100,
+      "chunk_all@5": 43,
+      "quote_all@5": 44
+    },
+    "hybrid_rerank": {
+      "top10_sha256": "83803068c4a220c2d447607f1abdc2f1d9c461723d0d35610e54d3fe065c8586",
+      "paper_all@5": 100,
+      "chunk_all@5": 65,
+      "quote_all@5": 69
+    }
+  },
+  "holdout": {
+    "dense": {
+      "top10_sha256": "9f8468b746c70b7dabca61230f572257157895a1d0dd2cbb4077c2d636e67d58",
+      "paper_all@5": 27,
+      "chunk_all@5": 15,
+      "quote_all@5": 15
+    },
+    "hybrid": {
+      "top10_sha256": "bce4d3014f3bea6f4ddd7b5ab3407847dfde2bc1da66ba4fa2735b45776b2837",
+      "paper_all@5": 27,
+      "chunk_all@5": 14,
+      "quote_all@5": 14
+    },
+    "hybrid_rerank": {
+      "top10_sha256": "63dd29aaaef15da7374878ce7c6f4bb0348c3c42ab2df0c1412a46f6eeda139a",
+      "paper_all@5": 27,
+      "chunk_all@5": 15,
+      "quote_all@5": 15
+    }
+  }
+}

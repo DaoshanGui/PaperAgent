@@ -29,6 +29,7 @@ from eval.datasets import (
     validate_datasets,
     write_jsonl,
 )
+from eval.evidence import source_metrics, trace_sources
 from eval.execution import checked_prediction, execution_record
 from eval.metrics import (
     citation_metrics,
@@ -112,12 +113,20 @@ def run_retrieval(
 ) -> list[dict[str, Any]]:
     """Evaluate dense, hybrid, and hybrid+rerank with the same R rows."""
     rows = read_jsonl(Path(data_dir) / "R.jsonl")
-    active_searcher = searcher or HybridSearcher(config)
+    return retrieve_questions(rows, searcher or HybridSearcher(config))
+
+
+def retrieve_questions(rows, active_searcher, modes=RETRIEVAL_MODES):
+    """Use the same search path for frozen R and separately sealed holdouts."""
     predictions: list[dict[str, Any]] = []
-    for mode in RETRIEVAL_MODES:
+    for mode in modes:
         for row in rows:
             try:
                 hits = active_searcher.search(row["query"], top_k=10, mode=mode)
+                ranked = [hit["chunk_id"] for hit in hits]
+                sources = []
+                if row.get("support_quote") or row.get("evidence"):
+                    sources = trace_sources(row, ranked, active_searcher.chunks)
                 predictions.append(
                     {
                         "id": row["id"],
@@ -125,7 +134,8 @@ def run_retrieval(
                         "mode": mode,
                         "status": "ok",
                         "ground_truth_chunk_ids": row["ground_truth_chunk_ids"],
-                        "retrieved_chunk_ids": [hit["chunk_id"] for hit in hits],
+                        "retrieved_chunk_ids": ranked,
+                        "sources": sources,
                         "scores": [hit.get("score") for hit in hits],
                     }
                 )
@@ -138,6 +148,7 @@ def run_retrieval(
                         mode=mode,
                         ground_truth_chunk_ids=row["ground_truth_chunk_ids"],
                         retrieved_chunk_ids=[],
+                        sources=[],
                     )
                 )
     return predictions
@@ -547,6 +558,8 @@ def summarize_predictions(predictions: Sequence[Mapping[str, Any]]) -> dict[str,
         ]
         if rows:
             summary[f"retrieval_{mode}"] = recall_at_k(rows)
+            if any("sources" in row for row in rows):
+                summary[f"sources_{mode}"] = source_metrics(rows)
     intent_rows = [row for row in predictions if row.get("task") == "intent"]
     if intent_rows:
         summary["intent"] = intent_metrics(intent_rows, list(INTENT_COUNTS))

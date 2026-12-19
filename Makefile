@@ -9,7 +9,7 @@ export OMP_NUM_THREADS = 1
 export MKL_NUM_THREADS = 1
 
 .PHONY: check baseline verify-baseline check-scope check-agents check-memory check-browser check-performance check-vectors
-.PHONY: check-compression check-migration replay-agent
+.PHONY: check-compression check-migration replay-agent check-holdout
 
 check:
 	$(PYTHON) -B -m ruff check --no-cache .
@@ -25,6 +25,12 @@ baseline:
 	$(PYTHON) -B -m eval.long_memory_data --validate-only
 	$(PYTHON) -B -m eval.run_evaluation --suite retrieval --device cpu --cache-dir "$(CACHE_DIR)" --output-dir "$(OUTPUT_DIR)"
 	$(PYTHON) -B -m eval.verify_baseline "$(OUTPUT_DIR)"
+	$(PYTHON) -B -m eval.verify_evidence --suite R --corpus-dir corpus --predictions "$(OUTPUT_DIR)"
+
+check-holdout:
+	@test -n "$(HOLDOUT_DIR)" || { echo "Set HOLDOUT_DIR to the separate holdout index"; exit 1; }
+	$(PYTHON) -B -m eval.holdout score --corpus-dir "$(HOLDOUT_DIR)" --cache-dir "$(CACHE_DIR)" --output-dir "$(OUTPUT_DIR)"
+	$(PYTHON) -B -m eval.verify_evidence --suite holdout --corpus-dir "$(HOLDOUT_DIR)" --predictions "$(OUTPUT_DIR)"
 
 verify-baseline:
 	$(PYTHON) -B -m eval.verify_baseline "$(OUTPUT_DIR)"
