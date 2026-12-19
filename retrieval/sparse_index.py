@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import pickle
 import re
+from collections.abc import Callable
+from functools import cache
+from pathlib import Path
 
 from rank_bm25 import BM25Okapi  # type: ignore[import-untyped]
 
@@ -16,13 +19,23 @@ WORD_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_.+-]*|\d+(?:\.\d+)?")
 ZH_PATTERN = re.compile(r"[\u3400-\u9fff]")
 
 
+@cache
+def _chinese_tokenizer() -> Callable[[str], list[str]]:
+    import jieba  # type: ignore[import-untyped]
+
+    # An importable pkg_resources may lack resource_stream. Use the same bundled
+    # dictionary explicitly without changing jieba's process-wide tokenizer.
+    dictionary = Path(jieba.__file__).with_name(jieba.DEFAULT_DICT_NAME)
+    return jieba.Tokenizer(dictionary=str(dictionary)).lcut
+
+
 def tokenize(text: str) -> list[str]:
     lowered = (text or "").lower()
     tokens = WORD_PATTERN.findall(lowered)
     if ZH_PATTERN.search(lowered):
         try:
-            import jieba  # type: ignore[import-untyped]
-            tokens.extend(token.strip() for token in jieba.lcut(lowered) if token.strip() and ZH_PATTERN.search(token))
+            segment = _chinese_tokenizer()
+            tokens.extend(word.strip() for word in segment(lowered) if ZH_PATTERN.search(word))
         except ImportError:
             tokens.extend(ZH_PATTERN.findall(lowered))
     return tokens

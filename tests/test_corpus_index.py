@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -84,6 +86,24 @@ def test_mixed_language_tokenization():
     assert "bge-m3" in tokens
     assert "retrieval" in tokens
     assert any("中文" in token or token in {"中", "文"} for token in tokens)
+
+
+def test_chinese_tokenization_without_resource_stream(tmp_path):
+    # Isolate both jieba's module singleton and its on-disk dictionary cache.
+    script = """
+import sys
+import tempfile
+from types import ModuleType
+from retrieval.sparse_index import tokenize
+
+tempfile.tempdir = sys.argv[1]
+sys.modules["pkg_resources"] = ModuleType("pkg_resources")
+assert tokenize("中文分词") == ["中文", "分词"]
+"""
+    subprocess.run(
+        [sys.executable, "-B", "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1], check=True, timeout=30,
+    )
 
 
 def test_embedding_changes_rebuild_and_reject_old_index(tmp_path, monkeypatch):
