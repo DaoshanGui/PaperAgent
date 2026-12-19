@@ -61,6 +61,10 @@ python nano_claude.py --model deepseek-flash
 
 ## 评测与设计
 
+开发入口见[系统架构](docs/architecture.md)和[开发与回退指南](docs/development.md)。[第八阶段回归](docs/evaluation.md#第八阶段回归)区分全库检索、正式 Agent 条件回放和 DeepSeek 在线小样本。在线首测发现完整回答可能因为空缺失项而中断。修复后两道失败题已单独复核，完整样本分数仍保留首次结果。
+
+有公开示例库时，可运行 `make check-compression` 检查六组长对话中每次保存恢复后的事实、来源和压缩效果。用 `make check-migration SOURCE_ROOT=旧版源码路径` 在临时目录演练升级和回退。这两项均不请求付费模型。
+
 安装 `requirements-dev.txt` 中的依赖后，运行 `make check` 做离线回归检查。准备好示例语料、索引和模型缓存后，运行 `make baseline` 复核全库排名，运行 `make check-scope` 复核限定论文的排名。运行 `make check-agents OUTPUT_DIR=eval/results/agent-run-01` 对照三种取证策略。运行 `make check-memory` 重放 100 轮和 500 轮合成会话，验证存储增长、历史事实保留和重启恢复。这五条命令都不调用付费 API。详见[评测指南](docs/evaluation.md)。
 
 第七阶段增加了三项独立检查。运行 `make check-performance` 统计索引读取和增量编码，`make check-vectors` 用本机 BGE-M3 对照全量重建，`make check-browser` 验证长 PDF 分页、事件断线恢复、取消、引用与笔记。运行环境、对照口径和任务时限配置见[第七阶段回归](docs/evaluation.md#第七阶段回归)。
