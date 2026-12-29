@@ -96,6 +96,19 @@ async function main() {
     await projectButton('关闭');
     assert.equal((await get('/api/projects'))[0].tasks[0].done,true);
     console.log('projects ok');
+    await click('#show-projects');
+    await projectButton('打开项目');
+    await projectButton('证据矩阵');
+    await at('.matrix-cell').first().click();
+    await project.locator('.surface input[type=checkbox]').first().check();
+    await project.getByLabel('个人判断').fill('需确认基线');
+    await projectButton('保存单元格');
+    await at('.matrix-cell').filter({hasText:'需确认基线'}).waitFor();
+    const [download] = await Promise.all([page.waitForEvent('download'),projectButton('导出 Excel')]);
+    if (process.env.UI) await download.saveAs(process.env.UI+'/matrix.xlsx');
+    await save('matrix');
+    await projectButton('关闭');
+    console.log('matrix ok');
     assert.deepEqual(await get('/_fixture/usage'), []);
     assert.deepEqual(errors,[]);
   } catch (error) {

@@ -1,3 +1,4 @@
+import {showMatrix} from './matrix.js';
 import {$, api, el} from './ui.js';
 import {state} from './state.js';
 import {button, field, run, panel, row, section, send} from './panels.js';
@@ -90,6 +91,7 @@ export function projects({chat,openPaper,dismiss}) {
     const p=items.find(item=>item.id===id);
     const modal=panel('projects',p.title,true,list);
     const actions=row(button('编辑项目',()=>edit(p)));
+    actions.append(button('证据矩阵',()=>showMatrix(id,()=>detail(id),openPaper,chat)));
     if (!p.archived && p.papers.length) actions.append(button('在项目内提问',async ()=>{
       const session=await send(base+'/'+id+'/session?revision='+p.revision);
       modal.close();

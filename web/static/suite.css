@@ -41,3 +41,16 @@
 .panel .surface { margin-top:12px; }
 .panel .text-link { text-align:left; white-space:normal; overflow-wrap:anywhere; }
 .panel [role=alert] { color:#aa5024; }
+
+.panel.wide.matrix { width:min(1220px,96vw); }
+.matrix-wrap { overflow:auto; max-height:52dvh; margin-top:10px; }
+.matrix-wrap table { border-spacing:0; text-align:left; width:100%; }
+.matrix-wrap :is(th,td) { min-width:185px; max-width:280px; padding:8px; overflow-wrap:anywhere; border-right:1px solid var(--line); border-bottom:1px solid var(--line); }
+.matrix-wrap th { position:sticky; background:var(--paper); left:0; z-index:1; font-size:14px; }
+.matrix-wrap thead th { top:0; left:auto; z-index:2; }
+.matrix-wrap thead th:first-child { left:0; z-index:3; }
+.matrix-cell { color:var(--accent); background:var(--wash); display:block; width:100%; text-align:left; }
+.matrix-cell.gap { background:#c2852414; color:#976417; }
+.matrix-cell span { margin-top:6px; color:var(--ink); display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+#projects blockquote { margin:4px 0; padding-left:10px; border-left:3px solid var(--line); }
+@media (max-width:600px) { .matrix-wrap th:first-child { min-width:105px; } }

@@ -32,4 +32,7 @@ def install(db: sqlite3.Connection) -> None:
             project TEXT REFERENCES projects(id) ON DELETE CASCADE,
             resource TEXT REFERENCES {target}(id) ON DELETE CASCADE,
             PRIMARY KEY(project,resource))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS matrices(
+        project TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        dimensions TEXT NOT NULL, cells TEXT NOT NULL, revision INTEGER NOT NULL)""")
     local_search.install(db)
