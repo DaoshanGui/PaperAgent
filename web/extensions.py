@@ -35,4 +35,10 @@ def install(db: sqlite3.Connection) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS matrices(
         project TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
         dimensions TEXT NOT NULL, cells TEXT NOT NULL, revision INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS api_calls(
+        id TEXT PRIMARY KEY, day TEXT NOT NULL, job TEXT, session TEXT, paper TEXT,
+        stage TEXT, model TEXT, status TEXT, input INTEGER, output INTEGER,
+        reserve_input INTEGER, reserve_output INTEGER, input_rate TEXT, output_rate TEXT)""")
+    db.execute("CREATE INDEX IF NOT EXISTS calls_by_day ON api_calls(day)")
+    db.execute("CREATE INDEX IF NOT EXISTS calls_by_job ON api_calls(job)")
     local_search.install(db)

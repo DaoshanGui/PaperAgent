@@ -364,7 +364,7 @@ def stream_anthropic(
 ) -> Generator:
     """Stream from Anthropic API. Yields TextChunk/ThinkingChunk, then AssistantTurn."""
     import anthropic as _ant
-    client = _ant.Anthropic(api_key=api_key)
+    client = _ant.Anthropic(api_key=api_key, **({"max_retries": 0} if config.get("meter_provider") else {}))
 
     kwargs = {
         "model":      model,
@@ -423,7 +423,8 @@ def stream_openai_compat(
 ) -> Generator:
     """Stream from any OpenAI-compatible API. Yields TextChunk, then AssistantTurn."""
     from openai import OpenAI
-    client = OpenAI(api_key=api_key or "dummy", base_url=base_url)
+    client = OpenAI(api_key=api_key or "dummy", base_url=base_url,
+                    **({"max_retries": 0} if config.get("meter_provider") else {}))
 
     oai_messages = [{"role": "system", "content": system}] + messages_to_openai(messages)
 

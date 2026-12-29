@@ -1,3 +1,4 @@
+import {usageCenter} from './usage-center.js';
 import {projects} from './projects.js';
 import {$, el, notify, api, action} from './ui.js';
 import {state, write} from './state.js';
@@ -34,6 +35,7 @@ const center = createNoteCenter({setView, openPaper: previewPaper, actions: note
 const nav = navigation({selectSession: chat.selectSession, openPaper: previewPaper, searchNotes: center.open});
 
 projects({chat, openPaper:previewPaper, dismiss:nav.dismiss});
+usageCenter(nav.dismiss);
 
 function setView(view) {
   state.activeView = view;

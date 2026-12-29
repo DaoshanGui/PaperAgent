@@ -25,6 +25,7 @@ from pipeline.orchestrator import ResearchPipeline
 from pipeline.profile import parse_profile_turn
 from research_cli import corpus_payload
 from retrieval.config import RetrievalConfig
+from retrieval.manifest import index_status
 from retrieval.literature import ArxivSearch
 from web.citation_views import public_citations
 from web.documents import DocumentProcessor
@@ -39,6 +40,7 @@ from web.profile import profile_router
 from web.reader import reader_router
 from web.research import research_router
 from web.matrix import matrix_router
+from web.usage_center import Usage, usage_router
 from web.projects import project_router
 from web.catalog import catalog_router
 from web.search import search_router
@@ -103,6 +105,7 @@ class Workspace:
                 (uuid4().hex,),
             )
         self.workspace_id = self.store.setting("workspace_id")
+        self.usage = Usage(self.store, config.get("model") or "未配置")
         self.library = Library(self.store, self.root, RetrievalConfig.from_mapping(config))
         self.library.bootstrap()
         self.pipeline_factory = pipeline_factory or ResearchPipeline.build
@@ -216,7 +219,11 @@ class Workspace:
         if ids is not None:
             self.library.indexes.require_scope(ids, pinned=config)
             runtime.update(paper_scope=ids, online_enabled=False)
-        pipeline = self.pipeline_factory(runtime)
+        local = parse_profile_turn(question).local_only
+        if not local:
+            self.usage.admit()
+        pipeline = self.pipeline_factory(self.usage.configure(runtime))
+        meter = self.usage.attach(getattr(pipeline, "client", None), job_id, session_id)
         pipeline.profile_store = self.store
         pipeline.literature = self.literature
         live = self.live_jobs.get(job_id)
@@ -230,6 +237,8 @@ class Workspace:
         if ids is None:
             pipeline.paper_importer = lambda papers: self.import_papers(papers, on_event=publish)
         result = pipeline.run(question, state)
+        if meter.denied:
+            raise meter.denied
         checkpoint()
         display_answer = result.answer
         for stage in result.trace.stages:
@@ -293,6 +302,7 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     app = FastAPI(title="PaperAgent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.workspace = workspace
     app.include_router(matrix_router(workspace.library))
+    app.include_router(usage_router(workspace.usage))
     app.include_router(project_router(workspace.library))
     app.include_router(catalog_router(workspace.library))
     app.include_router(reader_router(workspace.library.documents))
@@ -339,18 +349,22 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     def status():
         with workspace.library.indexes.reader() as current:
             health = corpus_payload({"retrieval": asdict(current)})
-        status = "stale" if current.excluded_paper_ids else health["status"]
+            count = health["paper_count"]
+            if current.excluded_paper_ids and health["index_ready"]:
+                available = index_status(current)["paper_ids"]
+                count = len(set(available).difference(current.excluded_paper_ids))
+        status = "stale" if workspace.library.indexes.stale else health["status"]
         if status == "stale" and not any(
             present for key, present in health["index_files"].items() if key != "manifest"
         ):
             status = "missing"
         return {
             "workspace_id": workspace.workspace_id,
-            "model": config["model"],
+            "model": workspace.usage.model,
             "api_key_ready": has_api_key(config),
             "can_rollback": bool(workspace.store.setting("previous_index")),
             "corpus_status": status,
-            "paper_count": max(0, health["paper_count"] - len(current.excluded_paper_ids))
+            "paper_count": count
             if health["index_ready"]
             else 0,
         }
@@ -447,6 +461,8 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
             and not parse_profile_turn(question).local_only
         ):
             raise HTTPException(409, "请在项目 .env 中填写 API 密钥，然后重新启动网页服务。")
+        if not parse_profile_turn(question).local_only:
+            workspace.usage.admit()
         return workspace.submit(
             "chat", {"question": question, "online_enabled": body.online_enabled}, session_id
         )

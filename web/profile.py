@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from pipeline.profile import Change, MAX_LENGTH, ProfileField
 from pipeline.prompt_context import prompt_json
 from pipeline.structured import parse_json_object
+from web.usage_center import LimitReached
 from web.store import ProfileChanged, dumps
 
 WINDOW = 4000
@@ -82,9 +83,13 @@ def reading_link(workspace, paper_id, window):
                             "AND page=? AND start=? AND digest=? AND model=?", key).fetchone()
         if cached:
             return json.loads(cached[0])
+    workspace.usage.admit()
     try:
-        client = workspace.pipeline_factory(workspace.config).client
+        client = workspace.pipeline_factory(workspace.usage.configure(workspace.config)).client
+        workspace.usage.attach(client, paper=paper_id)
         link = relate_passage(client, question, excerpt, window.page, window.start)
+    except LimitReached as exc:
+        raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
         logging.getLogger(__name__).warning("Reading suggestion unavailable: %s", type(exc).__name__)
         raise HTTPException(502, "这段原文的关联提示暂时无法生成。") from exc

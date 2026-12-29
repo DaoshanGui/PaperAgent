@@ -109,6 +109,18 @@ async function main() {
     await save('matrix');
     await projectButton('关闭');
     console.log('matrix ok');
+    await click('#show-usage');
+    await at('#usage-center').getByLabel('工作模式').selectOption('local');
+    await click('#usage-center .primary');
+    await at('#usage-center').waitFor({state:'hidden'});
+    const sid=(await get('/api/sessions'))[0].id;
+    const blocked=await page.request.post(source('/api/sessions/'+sid+'/messages'),{headers,data:{question:'needs an API'}});
+    assert.equal(blocked.status(),409);
+    await click('#show-usage');
+    await at('#usage-center').getByLabel('工作模式').selectOption('standard');
+    await click('#usage-center .primary');
+    await at('#usage-center').waitFor({state:'hidden'});
+    console.log('usage ok');
     assert.deepEqual(await get('/_fixture/usage'), []);
     assert.deepEqual(errors,[]);
   } catch (error) {

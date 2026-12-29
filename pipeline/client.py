@@ -23,6 +23,7 @@ class NativeProviderClient:
     """Expose the repository's streaming Provider as a stage completion client."""
 
     def __init__(self, config: Mapping[str, Any], *, transport: Callable[..., Any] | None = None):
+        self.request_meter = None
         self.transport = transport
         self.config = dict(config)
         model = self.config.get("model")
@@ -68,17 +69,23 @@ class NativeProviderClient:
         prompt = request["system"] + prompt_json(request["messages"]) + prompt_json(request["tool_schemas"])
         call = {"stage": stage, "model": self.model, "input_tokens": None, "output_tokens": None,
                 "estimated_input_tokens": estimate_text_tokens(prompt), "status": "error"}
-        self.usage_calls.append(call)
-        completed = None
-        for event in (self.transport or stream)(**request):
-            checkpoint()
-            if isinstance(event, AssistantTurn):
-                completed = event
-                if event.usage_reported:
-                    call.update(input_tokens=event.in_tokens, output_tokens=event.out_tokens)
-                    self.input_tokens += event.in_tokens
-                    self.output_tokens += event.out_tokens
-            yield event
-        if completed is None:
-            raise RuntimeError(f"Provider returned no AssistantTurn for {stage}")
-        call["status"] = "completed"
+        meter = self.request_meter
+        uid = meter.begin(call, len(prompt.encode("utf-8")), request) if meter else None
+        try:
+            self.usage_calls.append(call)
+            completed = None
+            for event in (self.transport or stream)(**request):
+                checkpoint()
+                if isinstance(event, AssistantTurn):
+                    completed = event
+                    if event.usage_reported:
+                        call.update(input_tokens=event.in_tokens, output_tokens=event.out_tokens)
+                        self.input_tokens += event.in_tokens
+                        self.output_tokens += event.out_tokens
+                yield event
+            if completed is None:
+                raise RuntimeError(f"Provider returned no AssistantTurn for {stage}")
+            call["status"] = "completed"
+        finally:
+            if meter:
+                meter.finish(uid, call)

@@ -60,6 +60,7 @@ def test_editions_recycle_and_stale_metadata(tmp_path, offline_indexes):
             lib.rollback()
         assert patch(["a"], removed=True).is_success
         assert lib.rebuild()["paper_count"] == 1
+        assert web.get("/api/status").json()["paper_count"] == 1
         assert patch(["a"], removed=False).is_success
         with pytest.raises(ScopeUnavailable):
             lib.indexes.require_scope(["a"])

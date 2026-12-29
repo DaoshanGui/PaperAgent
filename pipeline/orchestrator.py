@@ -220,7 +220,8 @@ class ResearchPipeline:
                 for line in self.config.papers_meta_path.read_text(encoding="utf-8").splitlines()
                 if line.strip()
                 for paper in [json.loads(line)]
-                if self.paper_scope is None or paper["paper_id"] in self.paper_scope
+                if (self.paper_scope is None or paper["paper_id"] in self.paper_scope)
+                and paper["paper_id"] not in self.config.excluded_paper_ids
             }
         return titles
 
