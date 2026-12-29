@@ -2,7 +2,7 @@ import {$, el, action} from './ui.js';
 import {state, read, write} from './state.js';
 import {icon} from './icons.js';
 
-export function navigation({selectSession, openPaper}) {
+export function navigation({selectSession, openPaper, searchNotes}) {
   const compact = matchMedia('(max-width: 820px)');
   const split = matchMedia('(max-width: 1380px)');
   const overlay = () => compact.matches || (split.matches && !$('reader').hidden);
@@ -65,7 +65,13 @@ export function navigation({selectSession, openPaper}) {
       nextPage();
       results.append(group);
     }
-    if (!results.children.length) results.append(el('p', 'empty', '没有匹配的论文或会话。'));
+    if (query) {
+      const text = input.value.trim();
+      const link = el('button', 'find-notes', '在笔记中搜索“' + text + '”');
+      link.prepend(icon('note'));
+      link.onclick = action(() => { finder.close(); return searchNotes(text); });
+      results.append(link);
+    } else if (!results.children.length) results.append(el('p', 'empty', '输入关键词搜索笔记。'));
     results.scrollTop = 0;
   }
   function showFinder() {

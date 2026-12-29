@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/assets/style.css">
   <link rel="stylesheet" href="/assets/workbench.css">
   <link rel="stylesheet" href="/assets/library.css">
+  <link rel="stylesheet" href="/assets/notes.css">
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -26,6 +27,7 @@
     <nav aria-label="主要功能">
       <button id="show-chat" class="nav-button active" data-icon="home">工作台</button>
       <button id="show-library" class="nav-button" data-icon="books">论文库 <span id="paper-count">0</span></button>
+      <button id="show-notes" class="nav-button" data-icon="note">笔记中心</button>
       <button id="show-profile" class="nav-button" data-icon="user">个人档案</button>
     </nav>
     <div class="sidebar-label">最近会话</div>
@@ -37,7 +39,7 @@
     <header class="topbar">
       <button id="toggle-sidebar" class="icon-button" data-icon="panel" aria-controls="sidebar" aria-expanded="true" aria-label="切换导航"></button>
       <h1 id="page-title">工作台</h1>
-      <button id="search-all" data-icon="search" aria-label="搜索论文与会话"><span>搜索论文与会话</span><kbd>⌘ K</kbd></button>
+      <button id="search-all" data-icon="search" aria-label="搜索论文、会话和笔记"><span>搜索论文、会话和笔记</span><kbd>⌘ K</kbd></button>
       <button id="corpus-status" class="badge" title="打开论文库">正在检查</button>
       <details id="session-metrics" class="session-metrics" hidden>
         <summary id="session-metrics-summary" data-icon="chart" aria-label="会话用量与上下文">会话用量</summary>
@@ -77,7 +79,7 @@
           <section><h3><span id="reading-heading" data-icon="clock">最近阅读</span><button class="text-link" id="all-papers">全部论文 ↗</button></h3>
             <div class="activity-list" id="recent-papers"></div>
           </section>
-          <section><h3><span data-icon="note">最近笔记</span></h3><div class="activity-list" id="recent-notes"></div></section>
+          <section><h3><span data-icon="note">最近笔记</span><button class="text-link" id="all-notes">全部笔记 ↗</button></h3><div class="activity-list" id="recent-notes"></div></section>
         </div>
       </div>
     </section>
@@ -119,6 +121,55 @@
         </div>
       </div>
     </section>
+    <section id="notes-view" hidden aria-label="笔记中心">
+      <div class="notebook">
+        <header class="notes-header">
+          <div><h2>我的笔记</h2><p id="notes-overview"></p></div>
+          <div class="notes-export">
+            <select id="notes-format" aria-label="导出格式">
+              <option value="markdown">Markdown</option><option value="json">JSON</option>
+            </select>
+            <button id="download-notes" class="primary" data-icon="download" disabled><span>导出笔记</span></button>
+          </div>
+        </header>
+        <div class="notes-query" role="search" aria-label="查找笔记">
+          <label class="notes-search" data-icon="search"><input type="search" id="note-search" maxlength="300"
+            autocomplete="off" aria-label="搜索笔记" placeholder="搜索论文标题、摘录、回答结论或批注"></label>
+          <select id="notes-paper" aria-label="筛选论文"><option value="">全部论文</option></select>
+          <button id="notes-more" class="secondary" data-icon="filter" aria-expanded="false" aria-controls="notes-filters"><span>筛选</span></button>
+          <div id="notes-filters" hidden>
+            <select id="notes-category" aria-label="笔记所属论文分类"><option value="">全部分类</option></select>
+            <select id="notes-tag" aria-label="笔记所属论文标签"><option value="">全部标签</option></select>
+            <select id="notes-comment" aria-label="批注状态">
+              <option value="">全部批注状态</option><option value="yes">有批注</option><option value="no">无批注</option>
+            </select>
+            <button class="secondary" id="notes-favorite" data-icon="star" aria-pressed="false">仅收藏论文</button>
+          </div>
+        </div>
+        <div class="notes-toolbar">
+          <div id="notes-source" role="group" aria-label="笔记来源">
+            <button data-source="all" aria-pressed="true">全部</button>
+            <button data-source="highlight" aria-pressed="false">原文划线</button>
+            <button data-source="citation" aria-pressed="false">回答引用</button>
+          </div>
+          <select id="notes-sort" aria-label="笔记排序">
+            <option value="newest">最新保存</option><option value="oldest">最早保存</option><option value="paper">论文页序</option>
+          </select>
+        </div>
+        <div class="notes-status">
+          <label><input type="checkbox" id="notes-select-page" disabled>全选本页</label>
+          <button class="text-link" id="notes-clear" hidden>清空选择</button>
+          <span id="notes-count" role="status"></span>
+          <button class="text-link" id="notes-reset" hidden>重置筛选</button>
+        </div>
+        <ol id="center-notes" aria-label="笔记列表"></ol>
+        <div id="notes-empty" hidden></div>
+        <nav id="notes-pages" aria-label="笔记翻页" hidden>
+          <button class="secondary" id="notes-back">上一页</button><span id="notes-page"></span>
+          <button class="secondary" id="notes-next">下一页</button>
+        </nav>
+      </div>
+    </section>
     <section id="profile-view" class="profile-view" hidden>
       <h2>长期记忆</h2>
       <p>这里保存你主动告诉 PaperAgent 的信息。同一工作空间的新会话也会使用它们。</p>
@@ -149,8 +200,8 @@
     <div id="reader-content"></div>
     <footer id="reader-footer"></footer>
   </aside>
-  <dialog id="finder" aria-label="搜索论文与会话">
-    <div><span data-icon="search"></span><input id="finder-query" type="search" aria-label="搜索标题" placeholder="搜索论文或会话标题…" autocomplete="off">
+  <dialog id="finder" aria-label="搜索论文、会话和笔记">
+    <div><span data-icon="search"></span><input id="finder-query" type="search" aria-label="搜索标题或笔记" placeholder="搜索论文、会话或笔记…" maxlength="300" autocomplete="off">
       <button class="icon-button" id="close-finder" aria-label="关闭搜索" data-icon="close"></button></div>
     <div id="matches"></div>
   </dialog>
@@ -171,9 +222,9 @@
       <footer><button type="button" id="cancel-editor" class="secondary">取消</button><button class="primary" id="save-editor" type="submit">保存</button></footer>
     </form>
   </dialog>
-  <dialog id="note-dialog">
+  <dialog id="note-dialog" aria-labelledby="note-dialog-title">
     <form id="note-form">
-      <h2>论文笔记</h2><p id="note-paper"></p>
+      <h2 id="note-dialog-title">论文笔记</h2><p id="note-paper"></p>
       <blockquote id="note-quote"></blockquote>
       <label id="claim-label">回答中的结论<textarea id="note-claim" rows="3" maxlength="12000"></textarea></label>
       <label>我的批注<textarea id="note-comment" rows="3" maxlength="12000" placeholder="可留空，直接保存摘录"></textarea></label>

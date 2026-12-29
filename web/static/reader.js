@@ -5,16 +5,15 @@ import {rememberRead} from './home.js';
 import {state, paperScope} from './state.js';
 import {$, el, api, action, notify} from './ui.js';
 
-export function createReader({setView, insert, changed: layoutChanged, closed}) {
+export function createReader({setView, insert, changed: layoutChanged, closed, noteActions}) {
   let readerPaper = null;
-  let deferred = false;
   let selectedPassage = '';
   let readerRequest = 0;
   let readerPages = [], selectedAnchors = [];
   let textOffsets = new WeakMap();
-  const locationOf = a => ({page: a.page, start: a.start, end: endOf(a)});
-  const notes = notebook({el, api, action, refresh: (paper, anchors = []) =>
-    openPaper(paper, {deferHints: deferred, locations: anchors.map(locationOf)})});
+  const locationOf = a => ({page: a.page, start: a.start, end: endOf(a), quote: a.quote});
+  const notes = notebook({actions: noteActions, refresh: (paper, anchors = []) =>
+    openPaper(paper, {deferHints: true, locations: anchors.map(locationOf)})});
   const hints = readingHints({el, api, locate: action((paper, link) =>
     openPaper(paper, {locations: [locationOf(link)]}))});
   let viewport, requests, returnFocus, versionRead;
@@ -54,7 +53,6 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
     requests = new AbortController();
     const signal = requests.signal;
     readerPaper = paper;
-    deferred = deferHints;
     notes.reset(paper);
     $('annotate').disabled = true;
     selectedPassage = '';
@@ -83,7 +81,8 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
     const isPdf = !!documentData.pages[0]?.width;
     const load = (number, abort = signal) => api(url + '/reader/pages/' + number + version, {signal: abort});
     for (const note of items) {
-      note.stale = note.document_version && note.document_version !== documentData.document_version;
+      note.stale = (note.document_version && note.document_version !== documentData.document_version)
+        || note.anchors.some(a => a.page > documentData.page_count);
     }
     notes.display(items, noteId);
     if (noteId) {
@@ -110,8 +109,15 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
       section.dataset.page = page.page;
       section.id = `source-page-${page.page}`;
       section.append(el('h3', '', isPdf ? `第 ${page.page} 页` : '原文'));
-      const ranges = locations.filter(l => l.page === page.page).sort((a,b) => a.start - b.start);
-      const noted = saved.filter(a => a.page === page.page);
+      // Older manual highlights have no document digest. Verify the actual
+      // Unicode slice before marking a position that may now contain new text.
+      const targets = locations.filter(l => l.page === page.page);
+      const savedHere = saved.filter(a => a.page === page.page);
+      const chars = isPdf && !savedHere.length && !targets.length ? [] : Array.from(page.text);
+      const matches = a => !a.quote || chars.slice(a.start, a.end).join('') === a.quote;
+      const ranges = targets.filter(matches).sort((a,b) => a.start - b.start);
+      if (targets.length !== ranges.length) $('reader-hint').textContent = '原文已变化，未高亮不匹配的摘录。';
+      const noted = savedHere.filter(matches);
       const within = (ranges, offset) => ranges.some(r => r.start <= offset && offset < r.end);
       if (isPdf) {
         const sheet = el('div', 'pdf-sheet');
@@ -144,7 +150,6 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
         section.append(sheet);
       } else {
         const text = el('pre', 'source-text');
-        const chars = Array.from(page.text);
         const windows = Array.from({length: Math.ceil(chars.length / profile.window_chars)}, (_, i) => i * profile.window_chars);
         const stops = [...new Set([...windows, chars.length, ...[...ranges, ...noted].flatMap(r => [r.start, r.end])])].sort((a,b) => a-b);
         for (let i = 1; i < stops.length; i++) {
@@ -186,7 +191,7 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
       button.onclick = action(() => viewport ? viewport.jump(page) : content.querySelector('mark')?.scrollIntoView());
       $('reader-footer').append(button);
     }
-    if (deferred) {
+    if (deferHints) {
       $('start-hints').hidden = !(profile.reading_hints && profile.reading_available && profile.fields.question);
     } else {
       hints.open(paper, profile);
@@ -199,7 +204,7 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
       const pagesByNumber = new Map(quoted.filter(Boolean).map(p => [p.page, Array.from(p.text)]));
       const anchors = locations.map(r => ({page: r.page, start: r.start,
         quote: pagesByNumber.get(r.page)?.slice(r.start, r.end).join('') || ''})).filter(a => a.quote.trim());
-      if (anchors.length === locations.length && anchors.length) notes.edit(anchors, instance.claim, null, source);
+      if (anchors.length === locations.length && anchors.length) notes.edit(anchors, instance.claim, source);
     }
   }
   function expand(value) {
@@ -232,7 +237,6 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
     const request = readerRequest;
     const profile = await api('/api/profile');
     if (request !== readerRequest) return;
-    deferred = false;
     $('start-hints').hidden = true;
     hints.open(readerPaper, profile);
   });
@@ -260,5 +264,5 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
     if (matchMedia('(max-width: 820px)').matches) $('close-reader').click();
     $('question').focus();
   };
-  return {openPaper, openReference, hints};
+  return {openPaper, openReference, hints, refreshNotes: notes.changed};
 }

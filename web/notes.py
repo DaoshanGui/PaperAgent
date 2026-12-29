@@ -26,6 +26,10 @@ class NoteText(BaseModel):
     comment: str = Field(default="", max_length=12000)
 
 
+class NoteEdit(NoteText):
+    expected: NoteText | None = None
+
+
 class NewNote(NoteText):
     citation: NoteCitation | None = None
     anchors: list[Anchor] = Field(min_length=1, max_length=32)
@@ -59,16 +63,15 @@ def resolve_citation(store: SessionStore, paper_id: str, version: str, note: New
 
 
 def recent_notes(store):
-    """A bounded home view. Only the reader loads the full note and its anchors."""
+    """A bounded preview of the latest anchored notes for the home view."""
     with store.connect() as db:
         rows = db.execute(
-            "SELECT id,paper_id,comment,claim,anchors FROM paper_notes ORDER BY rowid DESC LIMIT 3"
+            "SELECT id,paper_id,comment,claim,anchors FROM paper_notes "
+            "WHERE json_array_length(anchors)>0 ORDER BY rowid DESC LIMIT 3"
         )
         items = []
         for row in rows:
             anchors = json.loads(row["anchors"])
-            if not anchors:
-                continue
             first = anchors[0]
             text = row["comment"] or row["claim"] or first["quote"]
             items.append({
@@ -141,24 +144,33 @@ def notes_router(library, store):
                 )
         return {"id": note_id}
 
+    def current(db, paper_id: str, note_id: str, expected: NoteText | None):
+        # The reader and the center can edit the same note from separate tabs.
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT claim,comment FROM paper_notes WHERE paper_id=? AND id=?",
+            (paper_id, note_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(note_id)
+        if expected and (row["claim"], row["comment"]) != (expected.claim, expected.comment):
+            raise HTTPException(409, "笔记已在其他页面修改，请重新打开并核对。")
+
     @router.patch("/{note_id}")
-    def edit_note(paper_id: str, note_id: str, note: NoteText):
+    def edit_note(paper_id: str, note_id: str, note: NoteEdit):
         with store.connect() as db:
-            updated = db.execute(
+            current(db, paper_id, note_id, note.expected)
+            db.execute(
                 "UPDATE paper_notes SET claim=?, comment=? WHERE paper_id=? AND id=?",
                 (note.claim.strip(), note.comment.strip(), paper_id, note_id),
             )
-            if not updated.rowcount:
-                raise KeyError(note_id)
         return {"id": note_id}
 
     @router.delete("/{note_id}")
-    def delete_note(paper_id: str, note_id: str):
+    def delete_note(paper_id: str, note_id: str, expected: NoteText | None = None):
         with store.connect() as db:
-            if not db.execute(
-                "DELETE FROM paper_notes WHERE paper_id=? AND id=?", (paper_id, note_id)
-            ).rowcount:
-                raise KeyError(note_id)
+            current(db, paper_id, note_id, expected)
+            db.execute("DELETE FROM paper_notes WHERE paper_id=? AND id=?", (paper_id, note_id))
         return {"deleted": True}
 
     return router

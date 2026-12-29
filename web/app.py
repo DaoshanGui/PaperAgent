@@ -31,6 +31,7 @@ from web.documents import DocumentProcessor
 from web.jobs import Scheduler, Stopped
 from web.library import Library
 from web.library_sources import UPLOAD_SUFFIXES
+from web.note_center import note_center_router
 from web.notes import notes_router, recent_notes
 from web.presentation import answer_html, readable_trace, session_metrics
 from web.profile import profile_router
@@ -230,6 +231,7 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     app.state.workspace = workspace
     app.include_router(reader_router(workspace.library.documents))
     app.include_router(notes_router(workspace.library, workspace.store))
+    app.include_router(note_center_router(workspace.store))
     app.include_router(profile_router(workspace, model_ready=pipeline_factory is not None or has_api_key(config)))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 

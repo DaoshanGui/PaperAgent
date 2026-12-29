@@ -3,6 +3,8 @@ import {state, write} from './state.js';
 import {profileEditor} from './profile.js';
 import {createChat} from './chat.js';
 import {createReader} from './reader.js';
+import {createNoteActions} from './notes.js';
+import {createNoteCenter} from './note-center.js';
 import {createLibrary} from './library.js';
 import {navigation} from './navigation.js';
 import {icon} from './icons.js';
@@ -12,8 +14,12 @@ for (const node of document.querySelectorAll('[data-icon]')) node.prepend(icon(n
 
 let profileRequest = 0;
 const editor = profileEditor({api, el, action, changed: profileChanged});
-const {openPaper, openReference, hints} = createReader({
-  setView, insert: text => chat.insert(text),
+const noteActions = createNoteActions((paper, removedId) => {
+  chat.home.refresh();
+  return Promise.all([refreshNotes(paper), center.changed(removedId)]);
+});
+const {openPaper, openReference, hints, refreshNotes} = createReader({
+  noteActions, setView, insert: text => chat.insert(text),
   changed: () => nav.dismiss(),
   closed: () => chat.home.refresh()
 });
@@ -22,11 +28,12 @@ const previewPaper = (paper, options) => openPaper(paper, {...options, deferHint
 const library = createLibrary({setView, openPaper, loadStatus, updated: () => chat.refreshPapers(),
   ask: ids => chat.newSession(ids)});
 const chat = createChat({setView, openPaper: previewPaper, openReference, showProfile, profileChanged, refreshLibrary: library.refresh, choose: library.choose});
-const nav = navigation({selectSession: chat.selectSession, openPaper: previewPaper});
+const center = createNoteCenter({setView, openPaper: previewPaper, actions: noteActions});
+const nav = navigation({selectSession: chat.selectSession, openPaper: previewPaper, searchNotes: center.open});
 
 function setView(view) {
   state.activeView = view;
-  const titles = {chat: '工作台', library: '论文库', profile: '个人档案'};
+  const titles = {chat: '工作台', library: '论文库', notes: '笔记中心', profile: '个人档案'};
   for (const name of Object.keys(titles)) {
     $(name + '-view').hidden = name !== view;
     const active = name === view && !(name === 'chat' && state.sessionId);

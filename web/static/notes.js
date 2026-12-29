@@ -1,5 +1,5 @@
 // Offsets refer to Unicode code points on a page of the original document.
-const $ = id => document.getElementById(id);
+import {$, el, action, api, request} from './ui.js';
 const length = text => Array.from(text).length;
 export const endOf = anchor => anchor.start + length(anchor.quote);
 
@@ -23,9 +23,82 @@ export function selectionAnchors(range, pages, offsets) {
   return anchors;
 }
 
-export function notebook({el, api, action, refresh}) {
-  let paper = null, notes = [], draft = null;
-  const path = () => '/api/papers/' + encodeURIComponent(paper.id) + '/notes';
+const path = (paper, note) => '/api/papers/' + encodeURIComponent(paper.id) + '/notes'
+  + (note ? '/' + encodeURIComponent(note.id) : '');
+const fields = note => ({claim: note.claim, comment: note.comment});
+
+export async function downloadNotes(filters, format, expectedCount, ids, title = 'PaperAgent') {
+  const response = await request('/api/notes/export', {
+    method: 'POST', body: JSON.stringify({filters, format, expected_count: expectedCount, note_ids: ids})
+  });
+  const url = URL.createObjectURL(await response.blob());
+  const link = el('a');
+  link.href = url;
+  link.download = title + '-笔记.' + (format === 'json' ? 'json' : 'md');
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// One dialog and one save path for the reader and the workspace notebook.
+export function createNoteActions(changed) {
+  const dialog = $('note-dialog'), save = $('save-note');
+  let draft = null;
+  function edit(paper, {anchors, claim = '', comment = ''}, existing = null, citation = null) {
+    if (!anchors.length && !existing) return;
+    draft = {anchors, existing, citation, paper};
+    $('note-paper').textContent = paper.title;
+    $('note-quote').textContent = anchors.map(a => a.quote).join('\n');
+    $('note-claim').value = claim;
+    $('claim-label').hidden = !claim;
+    $('note-comment').value = comment;
+    $('note-error').textContent = '';
+    dialog.showModal();
+    $('note-comment').focus();
+  }
+  async function remove(paper, note) {
+    if (!confirm('删除这条论文笔记？')) return;
+    try {
+      await api(path(paper, note), {method: 'DELETE', body: JSON.stringify(fields(note))});
+    } catch (error) {
+      if (error.status === 409 || error.status === 404) await changed(paper);
+      throw error;
+    }
+    await changed(paper, note.id);
+  }
+  $('cancel-note').onclick = () => dialog.close();
+  dialog.onclose = action(async () => {
+    const stale = draft?.stale;
+    draft = null;
+    if (stale) await changed(stale);
+  });
+  dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+  $('note-form').onsubmit = action(async event => {
+    event.preventDefault();
+    if (save.disabled || !draft) return;
+    const {anchors, existing, citation, paper} = draft;
+    const body = {claim: $('note-claim').value, comment: $('note-comment').value};
+    if (existing) body.expected = fields(existing);
+    else body.anchors = anchors;
+    if (citation) body.citation = citation;
+    save.disabled = $('cancel-note').disabled = true;
+    try {
+      await api(path(paper, existing), {
+        method: existing ? 'PATCH' : 'POST', body: JSON.stringify(body)
+      });
+    } catch (error) {
+      // Preserve the user's unsaved text until they close the dialog.
+      if (existing && (error.status === 409 || error.status === 404)) draft.stale = paper;
+      $('note-error').textContent = error.message;
+      return;
+    } finally { save.disabled = $('cancel-note').disabled = false; }
+    dialog.close();
+    await changed(paper);
+  });
+  return {edit, remove};
+}
+
+export function notebook({refresh, actions}) {
+  let paper = null, notes = [];
   const buttons = (text, handler) => {
     const button = el('button', 'secondary', text);
     button.onclick = action(handler);
@@ -41,6 +114,7 @@ export function notebook({el, api, action, refresh}) {
     notes = [];
     $('note-list').replaceChildren();
     $('toggle-notes').disabled = !next?.has_original;
+    $('toggle-notes').textContent = '本篇笔记';
     $('export-notes').disabled = true;
   }
   function display(items, activeId) {
@@ -54,16 +128,12 @@ export function notebook({el, api, action, refresh}) {
       if (note.claim) item.append(el('p', '', '回答结论：' + note.claim));
       if (note.comment) item.append(el('p', '', '我的批注：' + note.comment));
       if (note.stale) item.append(el('small', '', '原文版本已变化，保留原摘录。'));
-      else item.append(buttons('定位 · 第 ' + note.anchors[0].page + ' 页', () => {
+      else if (note.anchors.length) item.append(buttons('定位 · 第 ' + note.anchors[0].page + ' 页', () => {
         showList(false);
         return refresh(paper, note.anchors);
       }));
-      item.append(buttons('编辑', () => edit(note.anchors, note.claim, note)), buttons('删除', async () => {
-        if (!confirm('删除这条论文笔记？')) return;
-        const owner = paper;
-        await api(path() + '/' + note.id, {method: 'DELETE'});
-        if (paper === owner) await refresh(owner);
-      }));
+      item.append(buttons('编辑', () => actions.edit(paper, note, note)),
+        buttons('删除', () => actions.remove(paper, note)));
       return item;
     }));
     if (activeId) {
@@ -72,51 +142,16 @@ export function notebook({el, api, action, refresh}) {
     }
     if (!items.length) $('note-list').append(el('li', '', '还没有笔记。选中原文后点击“划线批注”。'));
   }
-  function edit(anchors, claim = '', existing = null, citation = null) {
-    if (!anchors.length) return;
-    draft = {anchors, existing, citation, paper};
-    $('note-paper').textContent = paper.title;
-    $('note-quote').textContent = anchors.map(a => a.quote).join('\n');
-    $('note-claim').value = claim;
-    $('claim-label').hidden = !claim;
-    $('note-comment').value = existing?.comment || '';
-    $('note-error').textContent = '';
-    $('note-dialog').showModal();
-    $('note-comment').focus();
+  function edit(anchors, claim = '', citation = null) {
+    actions.edit(paper, {anchors, claim}, null, citation);
   }
-  $('cancel-note').onclick = () => $('note-dialog').close();
-  $('note-form').onsubmit = action(async event => {
-    event.preventDefault();
-    const {anchors, existing, citation, paper: owner} = draft;
-    const body = {claim: $('note-claim').value, comment: $('note-comment').value};
-    if (!existing) body.anchors = anchors;
-    if (citation) body.citation = citation;
-    $('save-note').disabled = true;
-    try {
-      await api(path() + (existing ? '/' + existing.id : ''), {
-        method: existing ? 'PATCH' : 'POST', body: JSON.stringify(body)
-      });
-    } catch (error) {
-      $('note-error').textContent = error.message;
-      return;
-    } finally { $('save-note').disabled = false; }
-    $('note-dialog').close();
-    if (paper === owner) { showList(true); await refresh(owner); }
-  });
+  function changed(owner) {
+    if ($('reader').hidden || paper?.id !== owner.id) return;
+    showList(true);
+    return refresh(paper);
+  }
   $('toggle-notes').onclick = () => showList($('notes-panel').hidden);
-  $('export-notes').onclick = () => {
-    const lines = ['# ' + paper.title, ''];
-    if (paper.source) lines.push('来源：' + paper.source, '');
-    notes.forEach((note, i) => {
-      lines.push('## 笔记 ' + (i + 1), '');
-      for (const a of note.anchors) lines.push('第 ' + a.page + ' 页', '', '> ' + a.quote.replaceAll('\n', '\n> '), '');
-      if (note.claim) lines.push('回答结论：' + note.claim, '');
-      if (note.comment) lines.push('我的批注：' + note.comment, '');
-    });
-    const url = URL.createObjectURL(new Blob([lines.join('\n')], {type: 'text/markdown;charset=utf-8'}));
-    const link = document.createElement('a');
-    link.href = url; link.download = paper.title + '-笔记.md'; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-  return {reset, display, edit};
+  $('export-notes').onclick = action(() =>
+    downloadNotes({paper_id: paper.id}, 'markdown', notes.length, notes.map(n => n.id), paper.title));
+  return {reset, display, edit, changed};
 }

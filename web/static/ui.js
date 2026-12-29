@@ -9,7 +9,7 @@ function notify(message = '') {
   $('notice').textContent = message;
   $('notice').hidden = !message;
 }
-async function api(path, options = {}) {
+async function request(path, options = {}) {
   const headers = {'X-PaperAgent': 'workspace', ...options.headers};
   if (options.body && !(options.body instanceof FormData)) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {...options, headers});
@@ -19,6 +19,10 @@ async function api(path, options = {}) {
     error.status = response.status;
     throw error;
   }
+  return response;
+}
+async function api(path, options) {
+  const response = await request(path, options);
   return response.json();
 }
 function action(fn) {
@@ -27,4 +31,4 @@ function action(fn) {
     catch (error) { notify(error.message); }
   };
 }
-export {$, el, notify, api, action};
+export {$, el, notify, api, action, request};
