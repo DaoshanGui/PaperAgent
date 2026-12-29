@@ -33,13 +33,13 @@ def long_pdf():
         return doc.tobytes()
 
 
-def prepare(root, patch):
+def prepare(root, patch, *, planned=False):
     offline_indexes.__wrapped__(patch)
     patch.setattr("web.app.has_api_key", lambda _: True)
     config = {
         "model": "fixture",
         "retrieval": {"corpus_dir": str(root / "corpus")},
-        "evidence_strategy": "tools",
+        "evidence_strategy": "planned" if planned else "tools",
     }
     app = create_app(config, root / "data")
     release = threading.Event()
@@ -57,7 +57,13 @@ def prepare(root, patch):
     ws.library.rebuild()
     chunks = load_chunks(ws.library.config.chunks_path)
     first, second = (f"[{r['paper_id']} / {r['chunk_id']}]" for r in chunks)
+    if planned:
+        first, second = "[S2]", "[S4]"
     answer = f"第一条结论 {first}。\n\n第二条结论 {second}。"
+    audit = json.loads(supported_audit(answer))
+    if planned:
+        for claim in audit["claims"]:
+            claim["task_ids"] = ["1"]
 
     def transport(system, messages, **kwargs):
         if "Collect evidence" in system:
@@ -91,7 +97,7 @@ def prepare(root, patch):
                 )
         else:
             stage = system.split("Execute only the ")[1].split(" contract")[0]
-            model = standard_client(Generate=answer, Grounding=supported_audit(answer))
+            model = standard_client(Generate=answer, Grounding=json.dumps(audit))
             value = model.complete(stage, messages[0]["content"])
             if stage == "Generate":
                 yield TextChunk(value)
@@ -115,7 +121,7 @@ def main():
         pytest.MonkeyPatch.context() as patch,
         socket.socket() as sock,
     ):
-        app = prepare(Path(d), patch)
+        app = prepare(Path(d), patch, planned="--planned" in sys.argv[1:])
         sock.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{sock.getsockname()[1]}"
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning", ws="none"))

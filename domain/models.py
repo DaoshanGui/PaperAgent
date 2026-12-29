@@ -94,6 +94,15 @@ class Claim:
 
 
 @dataclass(frozen=True)
+class Excerpt:
+    """Half-open Unicode offsets in a single indexed chunk."""
+
+    chunk_id: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
 class Citation:
     """A single displayed button and the passages for this occurrence only."""
 
@@ -104,6 +113,7 @@ class Citation:
     claim: Claim
     start: int
     end: int
+    excerpts: tuple[Excerpt, ...] = ()
 
 
 @dataclass(frozen=True)

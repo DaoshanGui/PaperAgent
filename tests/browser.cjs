@@ -85,11 +85,18 @@ async function inspectCitations(page, requests) {
     await marks.first().waitFor();
     assert.equal(await page.locator('#source-page-' + (3 - n) + ' mark').count(), 0);
     assert((await marks.allTextContents()).join('').includes(expected));
+    if (process.argv.includes('--planned')) {
+      const highlight = (await marks.allTextContents()).join('').trim();
+      assert.equal(highlight, 'Only ' + expected + ' is discussed in this passage.');
+    }
     await page.locator('#close-reader').click();
     await page.locator('.save-citation').nth(n - 1).click();
     await page.locator('#note-dialog').waitFor();
     assert((await page.locator('#note-claim').inputValue()).startsWith(claim));
     assert((await page.locator('#note-quote').innerText()).includes(expected));
+    if (process.argv.includes('--planned')) {
+      assert(!(await page.locator('#note-quote').innerText()).includes('opening sentence'));
+    }
     await page.locator('#save-note').click();
     await page.locator('#note-list li').filter({hasText: claim}).waitFor();
     await page.locator('#close-reader').click();

@@ -9,7 +9,7 @@ from pathlib import Path
 from eval.checkpoints import fingerprint
 from eval.datasets import read_jsonl
 from eval.evidence import catalogue, source_metrics, trace_sources
-from eval.holdout import MANIFEST_SHA256, ROOT, load_questions, sha
+from eval.holdout import ENTITY_SHA256, MANIFEST_SHA256, ROOT, load_questions, sha
 from eval.metrics import recall_at_k
 from eval.provider_sample import PUBLIC
 from eval.verify_baseline import BASELINE, load_questions as load_r
@@ -23,8 +23,8 @@ def public_data(suite, corpus):
         questions = read_jsonl(ROOT / "data/R.jsonl")
         if sha(corpus / "chunks.jsonl") != PUBLIC["chunks.jsonl"]:
             raise ValueError("Only frozen public R passages may be audited")
-    elif suite == "holdout":
-        questions = load_questions(corpus)
+    elif suite in {"holdout", "entity"}:
+        questions = load_questions(corpus, entity=suite == "entity")
     else:
         raise ValueError("Unknown public suite")
     return questions, catalogue(read_jsonl(corpus / "chunks.jsonl"))
@@ -50,12 +50,13 @@ def check_ranking(questions, chunks, rows, *, require_trace=True):
 def verify(suite, corpus, predictions):
     seal = json.loads(SEAL.read_text())
     run = json.loads((predictions / "run_config.json").read_text())
-    if suite == "holdout" and run.get("manifest_sha256") != MANIFEST_SHA256:
+    manifests = {"holdout": MANIFEST_SHA256, "entity": ENTITY_SHA256}
+    if suite in manifests and run.get("manifest_sha256") != manifests[suite]:
         raise ValueError("Wrong holdout version")
     questions, chunks = public_data(suite, corpus)
     rows = read_jsonl(predictions / "per_sample.jsonl")
     summary = json.loads((predictions / "summary.json").read_text())
-    modes = seal[suite]
+    modes = json.loads((ROOT / "entity_v1/rankings.json").read_text()) if suite == "entity" else seal[suite]
     if any(row["task"] != "retrieval" or row["mode"] not in modes for row in rows):
         raise ValueError("Unexpected prediction")
     for mode, expected in modes.items():
@@ -77,7 +78,7 @@ def verify(suite, corpus, predictions):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", required=True, choices=("R", "holdout"))
+    parser.add_argument("--suite", required=True, choices=("R", "holdout", "entity"))
     parser.add_argument("--corpus-dir", type=Path, required=True)
     parser.add_argument("--predictions", type=Path, required=True)
     args = parser.parse_args()

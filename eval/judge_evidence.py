@@ -1,4 +1,4 @@
-"""Score frozen public rankings only. Default is offline receipt verification."""
+"""Score frozen public rankings or cited passages. Default is offline receipt verification."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ from pathlib import Path
 
 from eval.checkpoints import fingerprint
 from eval.datasets import read_jsonl, write_jsonl
-from eval.holdout import MANIFEST_SHA256
+from eval.evidence import cited_ranges
+from eval.holdout import ENTITY_SHA256, MANIFEST_SHA256
 from eval.provider_sample import MODEL, RequestLimit
 from eval.semantic import SYSTEM, make_case, parse_judgment, summarize
 from eval.verify_evidence import check_ranking, public_data
@@ -25,8 +26,44 @@ SETTINGS = {
 ENDPOINT = "https://api.deepseek.com/chat/completions"
 
 
+def cited_cases(questions, chunks, rows):
+    """Reconstruct the judge input from sealed text. Never send a saved answer or trace."""
+    result = {}
+    for question, row in zip(questions, rows, strict=True):
+        if row["id"] != question["id"]:
+            raise ValueError("Mismatched citation receipt")
+        ids = row["predicted_citations"]
+        if len(ids) != len(set(ids)) or not set(ids) <= chunks.keys():
+            raise ValueError("Citations outside the frozen corpus")
+        # Missing citations and unsuccessful turns keep their place in the denominator.
+        if row["status"] != "ok":
+            ids = []
+        prediction = {
+            "id": question["id"], "ground_truth_chunk_ids": question["ground_truth_chunk_ids"],
+            "retrieved_chunk_ids": ids, "status": "ok",
+        }
+        result[row["id"]] = make_case(
+            question, prediction, chunks, k=len(ids), ranges=cited_ranges(row, chunks)
+        )
+    return result
+
+
 def inputs(suite, corpus, predictions, mode):
     questions, chunks = public_data(suite, corpus)
+    if mode == "cited":
+        if suite not in {"holdout", "entity"}:
+            raise ValueError("Cited mode requires a paper-disjoint comparison suite")
+        from eval.compare_release import provider_rows
+        from eval.paper_coverage import paper_coverage
+        from eval.provider_sample import paper_cases
+
+        cases = paper_cases(corpus, holdout="entity_v1" if suite == "entity" else "holdout_v1")
+        rows = provider_rows(predictions, len(cases) * 18, cases=cases)
+        owners = {cid: chunk["paper_id"] for cid, chunk in chunks.items()}
+        for row, case in zip(rows, cases, strict=True):
+            paper_coverage(row, case, owners)
+        targets = {q["id"]: q for q in questions}
+        return cited_cases([targets[case["id"]] for case in cases], chunks, rows)
     selected = [
         row
         for row in read_jsonl(predictions / "per_sample.jsonl")
@@ -43,12 +80,12 @@ def identity(cases, suite, mode):
     return {
         "suite": suite,
         "mode": mode,
-        "k": 5,
+        "k": "all_citations" if mode == "cited" else 5,
         "settings": SETTINGS,
         "system_sha256": fingerprint(SYSTEM),
         "cases_sha256": fingerprint(cases),
         "case_ids": list(cases),
-        "holdout_sha256": MANIFEST_SHA256 if suite == "holdout" else None,
+        "holdout_sha256": {"holdout": MANIFEST_SHA256, "entity": ENTITY_SHA256}.get(suite),
     }
 
 
@@ -160,7 +197,7 @@ def replay(cases, root, meta):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("R", "holdout"), required=True)
+    parser.add_argument("--suite", choices=("R", "holdout", "entity"), required=True)
     parser.add_argument("--mode", default="hybrid_rerank")
     parser.add_argument("--corpus-dir", type=Path, required=True)
     parser.add_argument("--predictions", type=Path, required=True)

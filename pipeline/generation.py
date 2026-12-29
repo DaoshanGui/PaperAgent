@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from domain.contracts import CompletionClient
+from pipeline.citations import CITATION_PATTERN
 from pipeline.context_budget import HISTORY_MESSAGES
 from pipeline.grounding import (
     GroundingStage,
@@ -15,6 +16,7 @@ from pipeline.grounding import (
     _generation_failure,
     validate_citations,
 )
+from pipeline.passages import SourceBook
 from pipeline.prompt_context import _context_instruction, prompt_json, question_context
 from pipeline.structured import StageCompletionError
 
@@ -43,6 +45,49 @@ def _complete_generation(
         return client.complete("Generate", prompt)
     except Exception as cause:
         raise StageCompletionError("Generate", attempt, cause) from cause
+
+
+def _check_draft(answer, selected, book, tasks):
+    if not book or not isinstance(answer, str):
+        return answer, validate_citations(answer, selected)
+    try:
+        expanded, ranges = book.expand(answer)
+        if ranges and CITATION_PATTERN.search(answer):
+            raise ValueError("Do not mix short markers and raw chunk citations.")
+    except ValueError as exc:
+        return answer, {"valid": False, "errors": [str(exc)]}
+    validation = validate_citations(expanded, selected)
+    if ranges and validation["valid"]:
+        validation["source_ranges"] = ranges
+        cited = set(validation["valid_citations"])
+        missing = [tid for tid, t in tasks.items() if not cited.intersection(t["ids"])]
+        if missing:
+            validation["valid"] = False
+            validation["errors"].append(f"No cited evidence for tasks {missing}.")
+    return expanded, validation
+
+
+def _uncited_preface(result):
+    """Only an isolated, uncited introductory paragraph can be removed without rewriting."""
+    audit = result.get("grounding_validation", {})
+    if audit.get("failure_type") != "evidence" or audit.get("action") != "answer":
+        return None
+    claims = audit.get("claims", [])
+    bad = [
+        c
+        for c in claims
+        if not c["supported"] or (c["kind"] == "paper" and not CITATION_PATTERN.search(c["text"]))
+    ]
+    if not bad or bad != claims[: len(bad)] or any(c["kind"] != "paper" for c in bad):
+        return None
+    if not any(c["kind"] == "paper" and c["supported"] for c in claims[len(bad) :]):
+        return None
+    parts = re.split(r"\n\s*\n", result["draft_answer"].strip(), maxsplit=1)
+    if len(parts) != 2 or CITATION_PATTERN.search(parts[0]):
+        return None
+    if "".join(parts[0].split()) != "".join("".join(c["text"].split()) for c in bad):
+        return None
+    return parts[1]
 
 
 @dataclass
@@ -256,6 +301,24 @@ class GenerateStage:
             for item, source in zip(labelled, validated_evidence)
             if source["chunk_id"] in selected_ids
         ]
+        tasks = reflect.get("task_evidence")
+        book = None
+        task_prompt = ""
+        if tasks:
+            book = SourceBook(selected_evidence, tasks, self.max_evidence_chars)
+            draft_evidence = book.blocks
+            questions = {
+                tid: {"target": t["target"], "question": t["question"]} for tid, t in tasks.items()
+            }
+            task_prompt = (
+                "Answer each task directly in its own paragraph. Omit introductory summaries. "
+                "Use the exact short sentence markers from Evidence, e.g. [S1], immediately "
+                "before the final punctuation of each factual sentence. Cite all necessary "
+                "pieces together, e.g. [S1][S3] if two passages jointly support one claim. "
+                "Never add unrelated passages. A marker belongs only to the tasks on its block. "
+                "A task lacking sufficient evidence must be described as a gap.\n"
+                f"Task evidence: {prompt_json(questions)}\n"
+            )
         language = (
             "Chinese by default, unless the user explicitly requested another language"
             if re.search(r"[\u3400-\u9fff]", user_message or "")
@@ -288,6 +351,7 @@ class GenerateStage:
             f"Missing evidence: {reflect.get('missing_information', '')}\n"
             "For a partial answer, answer the supported part and briefly state the specific remaining gap; "
             "never fill that gap from model knowledge.\n"
+            + task_prompt
             + profile_guidance
             + _context_instruction(
                 context if context is not None else question_context(user_message, history, nlu=nlu)
@@ -300,23 +364,41 @@ class GenerateStage:
         except StageCompletionError as error:
             return _generation_failure(str(error), attempts=1)
         assert self.auditor is not None
-        validation = validate_citations(answer, selected_evidence)
+        checked, validation = _check_draft(answer, selected_evidence, book, tasks)
         if validation["valid"]:
-            return self.auditor.run(
-                answer,
+            result = self.auditor.run(
+                checked,
                 labelled,
                 validation,
                 source="model",
                 attempts=1,
                 user_message=user_message,
-                tasks=reflect.get("task_evidence"),
+                tasks=tasks,
             )
+            trimmed = _uncited_preface(result) if tasks and action == "answer" else None
+            if not trimmed:
+                return result
+            # The remaining text and every citation are unchanged. Recheck the
+            # entire new draft: removing a preface may change what "it" refers to.
+            clean = self.auditor.run(
+                trimmed,
+                labelled,
+                validation,
+                source="trimmed_preface",
+                attempts=1,
+                user_message=user_message,
+                tasks=tasks,
+            )
+            clean["preface_review"] = result["grounding_validation"]
+            return clean
 
         repair_prompt = (
             "Repair citation formatting. Background concepts may use general domain knowledge; "
             "paper-specific claims require supplied evidence and exact citation tokens. "
             "Remove unsupported claims and unknown citations. Reusing valid citations is allowed. "
             "Return only the corrected answer text.\n"
+            + task_prompt
+            + (f"Question: {query.strip()}\n" if tasks else "")
             + profile_guidance
             + _context_instruction(
                 context if context is not None else question_context(user_message, history, nlu=nlu)
@@ -333,7 +415,7 @@ class GenerateStage:
                 attempts=2,
                 validation=validation,
             )
-        repaired_validation = validate_citations(repaired, selected_evidence)
+        repaired, repaired_validation = _check_draft(repaired, selected_evidence, book, tasks)
         if not repaired_validation["valid"]:
             return _generation_failure(
                 "citation validation failed after one repair",

@@ -10,6 +10,8 @@ from typing import Any
 from domain.errors import InvalidData
 from domain.models import GroundingResult
 from pipeline.budget import TurnBudget
+from pipeline.entities import PaperIndex
+from pipeline.paper_tasks import assign, focus_query
 
 
 @dataclass
@@ -21,6 +23,7 @@ class EvidenceTask:
     acquired: list[str] = field(default_factory=list)
     selected: list[str] = field(default_factory=list)
     verified: list[str] = field(default_factory=list)
+    sparse_query_en: str | None = None
 
     def label(self) -> str:
         raw = f"{self.target}（{self.question}）" if self.target else self.question
@@ -56,16 +59,7 @@ def task_kind(nlu: Mapping[str, Any], route: str) -> str:
 
 
 def paper_for(target: str, rows: Iterable[Mapping[str, Any]]) -> str | None:
-    """Do not attribute a shared title prefix to an arbitrary paper."""
-    exact, prefixes = set(), set()
-    for row in rows:
-        name, title, pid = target.casefold(), row["title"].casefold(), row["paper_id"]
-        if name in {title, pid.casefold()}:
-            exact.add(pid)
-        elif name == re.split(r"[:：]", title, 1)[0].strip():
-            prefixes.add(pid)
-    matches = exact or prefixes
-    return str(next(iter(matches))) if len(matches) == 1 else None
+    return PaperIndex(rows).lookup(target).paper_id
 
 
 @dataclass
@@ -81,48 +75,107 @@ class ResearchPlan:
         budget.configure(kind)
         tasks: list[EvidenceTask] = []
         if route == "evidence":
-            targets = nlu.get("comparison_targets") or []
-            for target in targets or [""]:
-                for question in questions(nlu):
+            targets = list(dict.fromkeys(nlu.get("comparison_targets") or []))
+            if nlu.get("paper_tasks"):
+                for item in nlu["paper_tasks"]:
+                    tasks.append(
+                        EvidenceTask(
+                            str(len(tasks) + 1),
+                            item["question"],
+                            item["target"],
+                            sparse_query_en=item.get("sparse_query_en"),
+                        )
+                    )
+            else:
+                for target, question in assign(targets, questions(nlu)):
                     tasks.append(EvidenceTask(str(len(tasks) + 1), question, target))
         return cls(kind, tasks, budget)
 
     def resolve(
-        self, catalogue: Iterable[Mapping[str, Any]], references: Iterable[str] = ()
+        self,
+        catalogue: Iterable[Mapping[str, Any]],
+        references: Iterable[str] = (),
+        *,
+        bindings: Mapping[str, str | None] | None = None,
     ) -> set[str]:
         targets = {t.target for t in self.tasks if t.target}
-        papers = {r["paper_id"]: r for r in catalogue}
+        index = None if bindings is not None and targets else PaperIndex(catalogue)
         if not targets:
+            assert index is not None
             # Resolved names can also be methods or metrics. Only infer a comparison
             # from at least two distinct, unambiguous papers in the catalogue.
             names: dict[str, str] = {}
             for name in references:
-                pid = paper_for(name, papers.values())
+                pid = index.lookup(name).paper_id
                 if pid:
                     names.setdefault(pid, name)
             if len(names) < 2:
                 return set()
-            questions_by_paper = [
-                (pid, name, t.question) for pid, name in names.items() for t in self.tasks
-            ]
+            pairs = assign(list(names.values()), [t.question for t in self.tasks])
             self.tasks = [
-                EvidenceTask(str(i), question, name, pid)
-                for i, (pid, name, question) in enumerate(questions_by_paper, 1)
+                EvidenceTask(str(i), question, name) for i, (name, question) in enumerate(pairs, 1)
             ]
-            return set(names)
-        identities = {name: paper_for(name, papers.values()) for name in targets}
+            targets = set(names.values())
+        if index is not None:
+            identities = {name: index.lookup(name).paper_id for name in targets}
+        else:
+            # Recheck visibility in case an index generation was replaced mid-turn.
+            assert bindings is not None
+            visible = {row["paper_id"] for row in catalogue}
+            identities = {
+                name: bindings.get(name) if bindings.get(name) in visible else None
+                for name in targets
+            }
+        distinct: dict[tuple[str | None, str, str], EvidenceTask] = {}
         for task in self.tasks:
-            task.paper_id = identities.get(task.target)
+            task.paper_id = identities[task.target]
+            key = (task.paper_id, "" if task.paper_id else task.target, task.question)
+            distinct.setdefault(key, task)
+        self.tasks = list(distinct.values())
+        for i, task in enumerate(self.tasks, 1):
+            task.id = str(i)
         return {pid for pid in identities.values() if pid}
 
-    def observe(self, tool: str, rows: list[dict[str, Any]]) -> None:
+    @property
+    def multi_paper(self) -> bool:
+        return len({(t.paper_id, "" if t.paper_id else t.target) for t in self.tasks}) > 1
+
+    def searches(self) -> list[tuple[str, dict[str, Any]]]:
+        """Give every resolved paper one turn before taking a second question."""
+        if not self.multi_paper:
+            return []
+        names = list(dict.fromkeys(t.target for t in self.tasks))
+        queue: dict[str, list[EvidenceTask]] = {}
         for task in self.tasks:
+            if task.paper_id:
+                queue.setdefault(task.paper_id, []).append(task)
+        # A cited passage may already have covered one paper on a follow-up.
+        papers = sorted(queue, key=lambda pid: any(t.acquired for t in queue[pid]))
+        searches = []
+        for index in range(max(map(len, queue.values()), default=0)):
+            for pid in papers:
+                tasks = queue[pid]
+                if index >= len(tasks):
+                    continue
+                task = tasks[index]
+                query = focus_query(task.question, task.target, names)
+                args: dict[str, Any] = {"query": query, "filters": {"paper_ids": [pid]}}
+                if task.sparse_query_en and query == task.question:
+                    args["sparse_query_en"] = task.sparse_query_en
+                searches.append((task.id, args))
+        return searches
+
+    def observe(self, tool: str, rows: list[dict[str, Any]], *, task_id: str | None = None) -> None:
+        for task in self.tasks:
+            if task_id and task.id != task_id:
+                continue
             for row in rows:
                 if task.accepts(row) and row["chunk_id"] not in task.acquired:
                     task.acquired.append(row["chunk_id"])
         self.updates.append(
             {
                 "tool": tool,
+                **({"task_id": task_id} if task_id else {}),
                 "candidates": {t.id: list(t.acquired) for t in self.tasks},
                 "unread": [t.id for t in self.tasks if not t.acquired],
             }
@@ -146,7 +199,7 @@ class ResearchPlan:
         if coverage is None:
             coverage = {}
             # Only one research question per target can be inferred by paper identity.
-            if len({t.question for t in self.tasks}) == 1:
+            if len({(t.paper_id, t.target) for t in self.tasks}) == len(self.tasks):
                 coverage = {t.id: [cid for cid in allowed if cid in t.acquired] for t in self.tasks}
         if not isinstance(coverage, dict) or set(coverage) - {t.id for t in self.tasks}:
             raise InvalidData("unknown evidence task")
@@ -162,7 +215,7 @@ class ResearchPlan:
         matched = {cid for task in self.tasks for cid in task.selected}
         gaps = [task.label() for task in self.tasks if not task.selected]
         result = {**decision, "evidence_ids": [cid for cid in allowed if cid in matched]}
-        if len(self.tasks) > 1:
+        if matched:
             result["task_evidence"] = {
                 t.id: {"question": t.question, "target": t.target, "ids": t.selected}
                 for t in self.tasks

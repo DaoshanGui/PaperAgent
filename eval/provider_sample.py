@@ -59,11 +59,80 @@ class RequestLimit:
             print("HTTP", response.status_code, flush=True)
 
 
+MULTI_CASES = ("E-029", "E-032", "E-035", "E-038", "E-042", "E-046", "E-069")
+R_PAIRS = ((2, 7), (32, 52), (62, 67), (82, 97))
+R_SHA = "ef21387fa1fe5b632576662856cd7f59355ce55dab64db7a374f7a6f19159f89"
+
+
+def paper_cases(corpus, *, holdout=False):
+    """Keep the paper-disjoint final test separate from all development questions."""
+    if holdout:
+        from eval.holdout import load_questions
+
+        return [
+            {
+                "id": row["id"], "query": row["query"], "history": [],
+                "intent": "new_search", "needs_retrieval": True, "expected_action": "answer",
+                "ground_truth_chunk_ids": row["ground_truth_chunk_ids"],
+            }
+            for row in load_questions(corpus, entity=holdout == "entity_v1")
+            if len({part["paper_id"] for part in row["evidence"]}) > 1
+        ]
+    public_cases(corpus)
+    path = DATA.with_name("R.jsonl")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != R_SHA:
+        raise ValueError("Expected the frozen R questions")
+    rows = {r["id"]: r for r in map(json.loads, DATA.read_text().splitlines())}
+    cases = [rows[key] for key in MULTI_CASES]
+    questions = {r["id"]: r for r in map(json.loads, path.read_text().splitlines())}
+    for i, pair in enumerate(R_PAIRS, 1):
+        parts = [questions[f"R-{number:03}"] for number in pair]
+        cases.append({
+            "id": f"P-{i:03}", "intent": "new_search", "history": [],
+            "needs_retrieval": True, "expected_action": "answer",
+            "query": " ".join(row["query"] for row in parts),
+            "ground_truth_chunk_ids": [q["ground_truth_chunk_ids"][0] for q in parts],
+        })
+    return cases
+
+
+def paper_controls(corpus, cases, *, holdout=False):
+    return {
+        "protocol": (
+            "planned-entity-v1" if holdout == "entity_v1"
+            else "planned-holdout-v1" if holdout else "planned-papers-v1"
+        ),
+        "questions": hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest(),
+        "index": {
+            name: hashlib.sha256((corpus / name).read_bytes()).hexdigest()
+            for name in ("faiss.index", "bm25.pkl", "chunk_ids.json", "index_manifest.json")
+        },
+    }
+
+
+def holdout_public(holdout=True):
+    from eval.holdout import ENTITY_SHA256, MANIFEST_SHA256
+
+    if holdout == "entity_v1":
+        return {"entity_v1/manifest.json": ENTITY_SHA256}
+    return {"holdout_v1/manifest.json": MANIFEST_SHA256}
+
+
 def run(args):
-    rows = public_cases(args.corpus_dir)
+    # Pin the evaluation package to this driver even when replaying an older checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import eval as evaluation
+
+    if Path(evaluation.__file__).resolve().parent != DATA.parent.parent:
+        raise ValueError("Wrong evaluation package")
+    sys.path[0] = str(args.source_root.resolve())
+    planned = args.paper_tasks or args.paper_holdout
+    if planned:
+        rows = paper_cases(args.corpus_dir, holdout=args.paper_holdout)
+    else:
+        rows = public_cases(args.corpus_dir)
     if args.only:
         rows = [row for row in rows if row["id"] == args.only]
-    sys.path.insert(0, str(args.source_root.resolve()))
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     import httpx
     import openai
@@ -75,6 +144,8 @@ def run(args):
     from retrieval.config import RetrievalConfig
     from retrieval.hybrid_search import HybridSearcher
 
+    if Path(sys.modules[ResearchPipeline.__module__].__file__).resolve().parents[1] != args.source_root.resolve():
+        raise ValueError("Unexpected pipeline checkout")
     load_local_env(args.env_file)
     if not get_api_key("deepseek", {}):
         raise ValueError("Missing DeepSeek key")
@@ -89,16 +160,24 @@ def run(args):
     }
     if args.ranking:
         runtime["ranking"] = args.ranking
+    if planned:
+        runtime["evidence_strategy"] = "planned"
     root = args.output_dir
     root.mkdir(parents=True, exist_ok=False)
     limit = RequestLimit(root, args.max_requests)
     metadata = {
         "cases": [row["id"] for row in rows],
-        "public": PUBLIC,
+        "public": holdout_public(args.paper_holdout) if args.paper_holdout else PUBLIC,
         "runtime": runtime,
         "max_requests": limit.limit,
         "sdk_retries": 0,
     }
+    if planned:
+        metadata["controls"] = paper_controls(args.corpus_dir, rows, holdout=args.paper_holdout)
+        metadata["pipeline"] = {
+            file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+            for file in sorted((args.source_root / "pipeline").glob("*.py"))
+        }
     (root / "manifest.json").write_text(json.dumps(metadata, indent=2))
     searcher = HybridSearcher(cfg)
     searcher.search("agent evaluation")
@@ -157,13 +236,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("source-root", "corpus-dir", "cache-dir", "output-dir", "env-file"):
         parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--max-requests", type=int, required=True, choices=range(1, 31))
+    parser.add_argument("--max-requests", type=int, required=True)
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--entity-holdout", dest="paper_holdout", action="store_const", const="entity_v1",
+                       help="Use the sealed, paper-disjoint entity suite")
+    suite.add_argument("--paper-holdout", action="store_const", const="holdout_v1",
+                       help="Final paired check on the separate public multi-paper H questions")
+    suite.add_argument("--paper-tasks", action="store_true",
+                        help="Run the public planned comparison suite instead of the six-case smoke test")
     parser.add_argument("--ranking", choices=("hybrid_rerank", "evidence_rerank"),
                         help="Use an explicit arm of the controlled ranking comparison")
     parser.add_argument("--only", choices=CASES, help="Single-case follow-up, excluded from paired scoring")
     if not sys.flags.isolated:
         parser.error("Run with python -I -B eval/provider_sample.py")
-    run(parser.parse_args())
+    args = parser.parse_args()
+    cap = 18 * (len(MULTI_CASES) + len(R_PAIRS)) if args.paper_tasks else 30
+    if args.paper_holdout:
+        cap = 18 * 4
+    if not 1 <= args.max_requests <= cap or ((args.paper_tasks or args.paper_holdout) and args.only):
+        parser.error(f"Use a budget of 1..{cap} and reserve --only for the smoke suite")
+    run(args)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,54 @@
+{
+  "papers": [
+    {
+      "paper_id": "ax170603762",
+      "arxiv": "1706.03762v7",
+      "title": "Attention Is All You Need",
+      "pdf_sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697"
+    },
+    {
+      "paper_id": "ax181004805",
+      "arxiv": "1810.04805v2",
+      "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+      "pdf_sha256": "5692a5514787a8c6727b4ff3b726a3385798bc68e12138d1d4af83947e2acf6e"
+    },
+    {
+      "paper_id": "ax210609685",
+      "arxiv": "2106.09685v2",
+      "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+      "pdf_sha256": "e9a0d3128767db616085dc0f4e6e455e672e89af823e8ed1282793682787395a"
+    },
+    {
+      "paper_id": "ax230514314",
+      "arxiv": "2305.14314v1",
+      "title": "QLoRA: Efficient Finetuning of Quantized LLMs",
+      "pdf_sha256": "33a4e757c19d6ea8d3cca8958fce8fe405e290272e135c99ee66065c775d5bd1"
+    },
+    {
+      "paper_id": "ax220302155",
+      "arxiv": "2203.02155v1",
+      "title": "Training language models to follow instructions with human feedback",
+      "pdf_sha256": "c1984bb50a5b90fddb895fdc3a0f72e5bc977148c9f63ef6040cbe7a3e1f0d98"
+    },
+    {
+      "paper_id": "ax220315556",
+      "arxiv": "2203.15556v1",
+      "title": "Training Compute-Optimal Large Language Models",
+      "pdf_sha256": "3fd3632a8ef48171bd25282990221d49535d75356192f068b3b2ebe08f2aedd4"
+    },
+    {
+      "paper_id": "ax170706347",
+      "arxiv": "1707.06347v2",
+      "title": "Proximal Policy Optimization Algorithms",
+      "pdf_sha256": "e78feadadbdbb0b601b3c2bcc81404722cd431a489b307545f9b7bea1e8c4f5b"
+    },
+    {
+      "paper_id": "ax230518290",
+      "arxiv": "2305.18290v3",
+      "title": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model",
+      "pdf_sha256": "92cb3a2b71362acda98a789b03d88688fd33cf5fcf13f81d2b1de30ee7d3b67a"
+    }
+  ],
+  "chunks_sha256": "0c5af957946705b437242fb2dabb8ba19d81501f6070bc056a6d678aa91a5760",
+  "questions_sha256": "f17b128fb11cfc8c108e6a8b8ec4f4860bd222dbc15cf18db46a06c5ce989ed0"
+}

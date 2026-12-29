@@ -1,9 +1,10 @@
 """Resolve request scope and choose an operation independently of how evidence is collected."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from pipeline.entities import resolve_query, specific_question
 from pipeline.profile import parse_profile_turn, requested_focus
 from pipeline.trace import TurnTrace
 from pipeline.understanding import GuardrailsStage, NLUStage, guardrail_intent
@@ -65,6 +66,7 @@ class RequestRouter:
     nlu: NLUStage
     online_enabled: bool
     can_import: bool
+    entity_rows: Callable[[], Iterable[Mapping[str, Any]]] | None = None
 
     def route(
         self,
@@ -157,6 +159,37 @@ class RequestRouter:
             return Route("direct", nlu, reflection)
         if nlu.get("request_type") == "paper_discovery":
             return Route("catalogue", nlu)
+        if (
+            self.entity_rows is not None
+            and nlu["intent"] in {"new_search", "follow_up"}
+            and (nlu["needs_retrieval"] or specific_question(nlu["standalone_query"]))
+        ):
+            rows = self.entity_rows
+            resolution = execute(
+                trace,
+                "PaperResolution",
+                {"query": nlu["standalone_query"]},
+                lambda: resolve_query(nlu, rows()),
+                {"route": "clarify", "reason": "暂时无法核对论文库，请检查索引后重试。"},
+            )
+            if resolution["route"] == "clarify":
+                reflection = {
+                    **_reflect_route("clarification", resolution["reason"]),
+                    "source": "paper_resolution",
+                }
+                trace.skip("Retrieve", resolution["reason"])
+                trace.skip("Rerank", "没有执行搜索")
+                trace.record("Reflect", {"intent": nlu["intent"]}, reflection, 0.0)
+                return Route("direct", {**nlu, "needs_retrieval": False}, reflection)
+            if resolution["route"] == "evidence":
+                bindings = {m["name"]: m["paper_id"] for m in resolution["matches"]}
+                nlu = {
+                    **nlu,
+                    "needs_retrieval": True,
+                    "knowledge_mode": "paper",
+                    "comparison_targets": list(bindings),
+                    "paper_bindings": bindings,
+                }
         if nlu["needs_retrieval"]:
             return Route("evidence", nlu)
 

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any
 
+from domain.models import Citation, EvidenceChunk
 from pipeline.citations import CITATION_PATTERN
 from pipeline.orchestrator import PipelineResult
+from retrieval.provenance import excerpt_locations
 from web.documents import DocumentProcessor
 from web.library import Library
 from web.presentation import public_url
@@ -48,11 +51,35 @@ def public_citations(
         )
 
     instances = []
+
+    @lru_cache(maxsize=32)
+    def page_text(paper_id: str, page: int) -> str:
+        row = library.paper(paper_id)
+        return str(DocumentProcessor.pages(row, page_number=page)[0]["text"])
+
+    def refine(citation: Citation, paper_id: str) -> list[dict[str, int]]:
+        result = []
+        for excerpt in citation.excerpts:
+            chunk = EvidenceChunk.from_mapping(evidence[citation.paper_id, excerpt.chunk_id])
+            pages = {s.page: page_text(paper_id, s.page) for s in chunk.source_spans}
+            spans = excerpt_locations(chunk, pages, excerpt.start, excerpt.end)
+            if not spans:
+                return []
+            for span in spans:
+                if span.to_dict() not in result:
+                    result.append(span.to_dict())
+        return result
+
     for citation in result.citation_instances:
         ref = references[citation.number - 1]
         version = versions.get(citation.number, "")
         cited = [evidence[(citation.paper_id, cid)] for cid in citation.chunk_ids]
         locations = DocumentProcessor.locations(cited, version)
+        if locations and citation.excerpts:
+            try:
+                locations = refine(citation, ref["paper_id"]) or locations
+            except (KeyError, OSError, IndexError, ValueError):
+                locations = []
         text = re.sub(r"[ \t]+(?=[。！？.,;!?])", "", CITATION_PATTERN.sub("", citation.claim.text))
         instances.append(
             {

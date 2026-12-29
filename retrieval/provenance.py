@@ -90,3 +90,24 @@ class SourceMap:
                 group = list(points)
                 result.append(SourceSpan(page, group[0][1], group[-1][2]))
         return result
+
+
+def excerpt_locations(
+    chunk: EvidenceChunk, pages: Mapping[int, str], start: int, end: int
+) -> list[SourceSpan]:
+    """Refine an already version-checked span, never search the file for a repeated quote."""
+    if not 0 <= start < end <= len(chunk.text):
+        return []
+    spans = chunk.source_spans
+    if any(s.page not in pages or s.end > len(pages[s.page]) for s in spans):
+        return []
+    slices = [pages[s.page][s.start:s.end] for s in spans]
+    mapping = SourceMap(slices, chunk.text)
+    left = len("".join(chunk.text[:start].split()))
+    right = left + len("".join(chunk.text[start:end].split()))
+    projected = mapping.spans(Piece("", "", ((left, right),)))
+    result = []
+    for span in projected:
+        base = spans[span.page - 1]
+        result.append(SourceSpan(base.page, base.start + span.start, base.start + span.end))
+    return result

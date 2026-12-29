@@ -20,7 +20,7 @@ verbatim quotations (at least 8 characters) copied exactly from the indicated pa
 For insufficient give an empty evidence list. Never cite outside the current item."""
 
 
-def make_case(question, prediction, chunks, k=5):
+def make_case(question, prediction, chunks, k=5, *, ranges=None):
     if (
         question["id"] != prediction["id"]
         or prediction["ground_truth_chunk_ids"] != question["ground_truth_chunk_ids"]
@@ -40,14 +40,21 @@ def make_case(question, prediction, chunks, k=5):
             (h for h in hits if h["paper_id"] == part["paper_id"]),
             key=lambda h: fingerprint(h["chunk_id"]),
         )
+        passages, locations = [], []
+        for hit in own:
+            cid = hit["chunk_id"]
+            text = hit["text"]
+            for start, end in ranges[cid] if ranges is not None else [(0, len(text))]:
+                passages.append({"passage": len(passages) + 1, "text": text[start:end]})
+                locations.append({"chunk_id": cid, "start": start} if ranges is not None else cid)
         inputs.append(
             {
                 "item": i,
                 "claim": part["claim"],
-                "passages": [{"passage": n, "text": h["text"]} for n, h in enumerate(own, 1)],
+                "passages": passages,
             }
         )
-        owners.append([h["chunk_id"] for h in own])
+        owners.append(locations)
     if not inputs:
         raise ValueError("No reference for semantic audit")
     return {"question": question["query"], "items": inputs}, owners
@@ -79,7 +86,11 @@ def parse_judgment(raw, case, owners):
             start = item["passages"][n - 1]["text"].find(quote)
             if start < 0:
                 raise ValueError("Fabricated or changed quote")
-            spans.append({"chunk_id": ids[n - 1], "start": start, "end": start + len(quote)})
+            origin = ids[n - 1]
+            if isinstance(origin, dict):
+                start += origin["start"]
+                origin = origin["chunk_id"]
+            spans.append({"chunk_id": origin, "start": start, "end": start + len(quote)})
         checked.append({"item": number, "verdict": label, "spans": spans})
     return checked
 

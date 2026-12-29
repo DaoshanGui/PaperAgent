@@ -17,8 +17,12 @@
 
 [H v1](../holdout_v1/README.md)单独存放，使用与主库分离的 8 篇论文。24 道单篇题和 4 道双篇题共包含 32 个证据目标。先在 R 上确定参数，再用 H 评估固定方案。如果根据 H 的错题调整策略，后续验证需另选留出题。
 
-从项目根目录运行 `python -m eval.holdout validate`，可离线检查题集摘要、论文和问题的分离情况。验证正文区间与检索排名还需[准备独立索引](../../docs/evaluation.md#第九阶段证据评测)。
+从项目根目录运行 `python -m eval.holdout validate`，可离线检查题集摘要、论文和问题的分离情况。验证正文区间与检索排名还需[准备独立索引](../../docs/evaluation.md#使用独立题集)。
+
+## 论文名称与别名
+
+[别名题集](../entity_v1/README.md)包含 4 道双论文问题，涉及另外 8 篇论文。运行 `python -m eval.holdout validate --entity` 检查题集，按[多论文问答指南](../../docs/evaluation.md#多论文问答)回放取证过程。
 
 ## 长对话补充集
 
-`long_memory.jsonl` 是独立于原 M/I/R/B/E 的补充集：6 组 × 16 轮、18 个探针。由 `python -m eval.long_memory_data` 确定性构建，引用原文逐字核对本地 chunks，语义标注仍待人工复核。使用 `python -m eval.long_memory_data --validate-only` 校验，运行方式见 [评测说明](../../docs/memory.md)。
+`long_memory.jsonl` 包含 6 组各 16 轮的独立对话和 18 个记忆检查点。运行 `python -m eval.long_memory_data --validate-only` 校验数据，运行 `make check-compression` 检查压缩后的记忆。

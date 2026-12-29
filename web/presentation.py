@@ -96,11 +96,12 @@ def streaming_answer_html(text):
         numbers.setdefault(paper_id, len(numbers) + 1)
         return f"[{numbers[paper_id]}]"
 
+    text = re.sub(r"(?:\[S[0-9]+\])+", "[待核对]", text)
     return answer_html(CITATION_PATTERN.sub(number, text), [])
 
 
 LABELS = {
-    "Budget": "执行预算", "Profile": "个人档案",
+    "PaperResolution": "核对论文名称", "Budget": "执行预算", "Profile": "个人档案",
     "Guardrails": "理解问题范围", "NLU": "整理问题", "Retrieve": "查找论文",
     "EvidenceTool": "查找论文依据", "Rerank": "筛选相关依据", "Reflect": "检查证据是否足够",
     "Generate": "组织并检查回答", "Memory": "更新会话记忆", "Import": "保存原文并更新索引",
@@ -136,6 +137,19 @@ def readable_trace(trace):
                 fields.extend([("用户指定来源", {"unspecified": "未指定，跟随当前模式", "local": "本地论文库", "web": "互联网", "both": "本地论文库及互联网"}[request["search_source"]]),
                                ("请求篇数", request.get("result_count")),
                                ("自动导入", "用户已要求" if request.get("import_requested") else None)])
+        elif name == "PaperResolution":
+            summary = {"clarify": "需要确认论文名称。", "evidence": "已按论文限定检索范围。"}.get(
+                data.get("route"), "未指定可限定的论文。")
+            if data.get("initial_route") == "general" and data.get("route") == "evidence":
+                summary = "问题涉及具体论文，已切换为原文检索。"
+            for match in data.get("matches", []):
+                label = match["name"]
+                if match["alias"]:
+                    label += "（" + match["alias"] + "）"
+                detail = match["title"] or ("存在多个匹配" if match["candidates"] else "没有匹配")
+                if match["via"] == "declaration" and match["title"]:
+                    detail += "（依据正文中的命名）"
+                fields.append((label, detail))
         elif name == "EvidenceTool":
             args = stage["input"]
             reading = stage["meta"]["tool"] == "retrieve_chunk"
@@ -192,6 +206,10 @@ def readable_trace(trace):
                       "format": "模型返回的审查结果格式不符合要求。",
                       "api": "模型调用失败，请检查网络、密钥和额度。"}.get(audit.get("failure_type"))
             fields = [("原因", reason or data.get("generation_error"))]
+            if audit.get("valid") and audit.get("source_ranges"):
+                fields.append(("引用核对", "已逐句核对引用的原文片段。"))
+            if data.get("preface_review"):
+                fields.append(("重新核对", "已移除没有引用的开场段落，重新检查剩余回答。"))
             for claim in audit.get("claims", []):
                 uncited = claim.get("kind") == "paper" and not CITATION_PATTERN.search(claim["text"])
                 if not claim.get("supported") or uncited:

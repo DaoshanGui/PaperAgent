@@ -10,6 +10,8 @@ from typing import Any
 
 from domain.contracts import CompletionClient
 from pipeline.context_budget import HISTORY_MESSAGES
+from pipeline.entities import translated_names
+from pipeline.paper_tasks import title_key, validate_tasks, with_quoted_titles
 from pipeline.prompt_context import nlu_memory, prompt_json, scope_memory
 from pipeline.structured import (
     StageCompletionError,
@@ -18,7 +20,7 @@ from pipeline.structured import (
     _string_list,
     structured_completion,
 )
-from retrieval.query import SPARSE_QUERY_INSTRUCTION, english_sparse_query
+from retrieval.query import SPARSE_QUERY_INSTRUCTION
 
 GUARDRAIL_ACTIONS = frozenset({"allow", "clarify", "refuse"})
 NLU_INTENTS = frozenset({"new_search", "follow_up", "clarification", "out_of_scope"})
@@ -67,7 +69,7 @@ def _guardrail_schema(value: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _nlu_schema(value: dict[str, Any]) -> dict[str, Any]:
+def _nlu_schema(value: dict[str, Any], quoted: Sequence[str] = ()) -> dict[str, Any]:
     intent = value.get("intent")
     if intent not in NLU_INTENTS:
         raise ValueError(
@@ -98,7 +100,7 @@ def _nlu_schema(value: dict[str, Any]) -> dict[str, Any]:
         "intent": intent,
         "knowledge_mode": knowledge_mode,
         "standalone_query": standalone_query,
-        "sparse_query_en": english_sparse_query(standalone_query, value.get("sparse_query_en"))
+        "sparse_query_en": with_quoted_titles(standalone_query, value.get("sparse_query_en"), quoted)
         if needs_retrieval and not discovery
         else "",
         "resolved_references": _string_list(
@@ -412,7 +414,22 @@ class NLUStage:
             prompt = (
                 "For paper comparisons list the requested paper names in comparison_targets. "
                 "When multiple independent facts are requested, optionally return subquestions "
-                "as a list of exact phrases from the current user message. Do not split a simple question.\n"
+                "as a list of exact phrases from the current user message. Do not split a simple question. "
+                "For questions about TWO OR MORE papers, including separate questions without an "
+                "explicit comparison, include every paper in comparison_targets in mention order. "
+                "Return paper_tasks, a list of {target, question, sparse_query_en}. For each paper "
+                "copy its name from comparison_targets and the precise question phrase verbatim "
+                "from the current message. Repeat a shared aspect for each relevant paper. "
+                "Separate different questions, matching former and latter to their own paper. "
+                "Keep numerical constraints. Translate only that phrase into English for sparse_query_en. "
+                "Omit paper_tasks on other requests. Questions asking for different concrete "
+                "steps, architectures, choices or measurements of named methods require paper "
+                "evidence even if phrased as 'how' or 'which'. Generic comparisons or definitions "
+                "alone remain general. For Chinese names of papers or methods, include a "
+                "paper_aliases object mapping each verbatim name in comparison_targets or "
+                "resolved_references to just its English translation as written in the English "
+                "sparse_query_en. Preserve the original names and order in the lists. Never "
+                "guess paper IDs, titles, authors or add aliases to the original question.\n"
                 + prompt
             )
 
@@ -423,13 +440,30 @@ class NLUStage:
                 and value.get("request_type") == "paper_discovery"
             ):
                 value["web_query"] = _required_string(value.get("web_query"), "web_query")
-            parsed = _validate_nlu_traceability(_nlu_schema(value), source_context)
+            quoted = list(dict.fromkeys(re.findall(r"《([^《》\n]+)》", message))) if self.planning else []
+            parsed = _nlu_schema(value, quoted)
+            if len(quoted) >= 2 and parsed["needs_retrieval"] and parsed["request_type"] == "paper_qa":
+                targets = parsed["comparison_targets"]
+                if not targets:
+                    parsed["comparison_targets"] = quoted
+                elif not {title_key(t) for t in quoted} <= {title_key(t) for t in targets}:
+                    raise ValueError("comparison_targets must include every quoted paper title")
+            parsed = _validate_nlu_traceability(parsed, source_context)
             if self.planning and "subquestions" in value:
                 parts = _string_list(value["subquestions"], "subquestions")
                 if any(part not in message for part in parts):
                     raise ValueError("subquestions must be copied from the user request")
                 if len(parts) > 1:
                     parsed["subquestions"] = parts
+            if self.planning and parsed["needs_retrieval"] and parsed["request_type"] == "paper_qa":
+                targets = parsed["comparison_targets"]
+                translations = translated_names(parsed, value.get("paper_aliases"))
+                if translations:
+                    parsed["paper_aliases"] = translations
+                if value.get("paper_tasks"):
+                    parsed["paper_tasks"] = validate_tasks(
+                        value["paper_tasks"], targets, message, parsed.get("subquestions", [])
+                    )
             return parsed
 
         try:

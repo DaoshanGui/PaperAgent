@@ -123,20 +123,31 @@ def compare_replay(paths, recordings):
     }
 
 
-def provider_rows(folder, limit):
+def request_cases(folder, limit):
+    """Validate the contiguous, numeric HTTP attempt sequence, including attempt 100."""
+    paths = set(folder.glob("request-*.json"))
+    expected = [folder / f"request-{i:02}.json" for i in range(1, len(paths) + 1)]
+    if len(paths) > limit or set(expected) != paths:
+        raise ValueError("Missing or over-budget requests")
+    cases = []
+    for i, path in enumerate(expected, 1):
+        receipt = json.loads(path.read_text())
+        if receipt["number"] != i:
+            raise ValueError("Request number does not match receipt")
+        cases.append(receipt["case"])
+    return cases
+
+
+def provider_rows(folder, limit, *, cases=None):
     from eval.run_evaluation import _pipeline_checks
     from pipeline.trace import TurnTrace
     from pipeline.usage import summarize_usage
 
-    questions = {q["id"]: q for q in read_jsonl(DATA)}
-    receipts = [json.loads(p.read_text()) for p in sorted(folder.glob("request-*.json"))]
-    if len(receipts) > limit or [r["number"] for r in receipts] != list(
-        range(1, len(receipts) + 1)
-    ):
-        raise ValueError("Missing or over-budget requests")
+    questions = {q["id"]: q for q in (cases if cases is not None else read_jsonl(DATA))}
+    attempts = request_cases(folder, limit)
     used = []
     rows = []
-    for key in CASES:
+    for key in (questions if cases is not None else CASES):
         row = json.loads((folder / f"{key}.json").read_text())
         if row["id"] != key or row["requests"] != len(row["calls"]):
             raise ValueError(f"Unmatched request count for {key}")
@@ -153,7 +164,7 @@ def provider_rows(folder, limit):
                 **_pipeline_checks(questions[key], result, state),
             }
         )
-    if used != [r["case"] for r in receipts]:
+    if used != attempts:
         raise ValueError("Receipt sequence does not match measured requests")
     return rows
 
@@ -199,6 +210,10 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--recordings", type=Path)
     mode.add_argument("--provider", action="store_true")
+    mode.add_argument("--paper-tasks", action="store_true")
+    mode.add_argument("--paper-holdout", action="store_const", const="holdout_v1")
+    mode.add_argument("--entity-holdout", dest="paper_holdout", action="store_const", const="entity_v1")
+    parser.add_argument("--corpus-dir", type=Path, default=Path("corpus"))
     mode.add_argument("--provider-ranking", action="store_true")
     parser.add_argument("--require-identical", action="store_true")
     args = parser.parse_args()
@@ -207,8 +222,21 @@ def main():
         parser.error("Choose two independent runs")
     if not args.recordings and args.require_identical:
         parser.error("Identical results can only be required for deterministic replay")
-    report = (compare_replay(paths, args.recordings) if args.recordings
-              else compare_provider(paths, ranking=args.provider_ranking))
+    if args.recordings:
+        report = compare_replay(paths, args.recordings)
+    elif args.paper_tasks or args.paper_holdout:
+        from eval.paper_coverage import summarize_papers, validate_controls
+
+        cases, limit = validate_controls(paths, args.corpus_dir, holdout=args.paper_holdout)
+        report = {
+            arm: summarize_papers(
+                provider_rows(path, limit, cases=cases), cases, args.corpus_dir,
+                holdout=args.paper_holdout,
+            )
+            for arm, path in zip(("before", "after"), paths, strict=True)
+        }
+    else:
+        report = compare_provider(paths, ranking=args.provider_ranking)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.require_identical and report["changes"]:
         raise SystemExit("Replay changed")

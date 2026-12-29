@@ -15,6 +15,7 @@ from eval.evidence import catalogue, targets
 
 ROOT = Path(__file__).resolve().parent
 FROZEN = ROOT / "holdout_v1"
+ENTITY_SHA256 = "fbdcb8306e0b8c5e06178705cd935b156d14f072247ec17504b79a10aeb16819"
 MANIFEST_SHA256 = "5b4ed8b236dbf3bef5ce838add1302711bb177f10c83beb69040ba3a9c8e88cc"
 
 
@@ -68,25 +69,33 @@ def validate_split(sources, questions, old_papers, old_questions):
         raise ValueError("Holdout contains an untested paper")
 
 
-def frozen_inputs():
-    if sha(FROZEN / "manifest.json") != MANIFEST_SHA256:
+def frozen_inputs(*, entity=False):
+    folder = ROOT / "entity_v1" if entity else FROZEN
+    expected = ENTITY_SHA256 if entity else MANIFEST_SHA256
+    if sha(folder / "manifest.json") != expected:
         raise ValueError("Unexpected holdout manifest")
-    manifest = json.loads((FROZEN / "manifest.json").read_text())
-    if sha(FROZEN / "questions.jsonl") != manifest["questions_sha256"]:
+    manifest = json.loads((folder / "manifest.json").read_text())
+    if sha(folder / "questions.jsonl") != manifest["questions_sha256"]:
         raise ValueError("Holdout questions changed. Publish a new version.")
-    questions = read_jsonl(FROZEN / "questions.jsonl")
+    questions = read_jsonl(folder / "questions.jsonl")
     old = [
         r
         for name in ("B", "E", "I", "M", "R", "long_memory")
         for r in read_jsonl(ROOT / "data" / (name + ".jsonl"))
     ]
     papers = read_jsonl(ROOT.parent / "corpus/papers_meta.jsonl")
+    if entity:
+        previous, questions_h = frozen_inputs()
+        papers.extend(previous["papers"])
+        old.extend(questions_h)
+        if {q["id"] for q in questions} & {q["id"] for q in questions_h}:
+            raise ValueError("Overlapping holdout case IDs")
     validate_split(manifest["papers"], questions, papers, old)
     return manifest, questions
 
 
-def load_questions(corpus):
-    manifest, rows = frozen_inputs()
+def load_questions(corpus, *, entity=False):
+    manifest, rows = frozen_inputs(entity=entity)
     file = corpus / "chunks.jsonl"
     if sha(file) != manifest["chunks_sha256"]:
         raise ValueError("Wrong holdout corpus or chunking")
@@ -108,12 +117,12 @@ def load_questions(corpus):
     return rows
 
 
-def prepare(source_dir, config, *, download=False):
+def prepare(source_dir, config, *, download=False, entity=False):
     from corpus.indexing import build_indexes
     from corpus.pdf_text import extract_text_from_pdf
     from retrieval.literature import ArxivSearch
 
-    manifest, _ = frozen_inputs()
+    manifest, _ = frozen_inputs(entity=entity)
     if config.corpus_dir.exists():
         raise FileExistsError("Prepare into a new corpus directory")
     if download:
@@ -145,7 +154,7 @@ def prepare(source_dir, config, *, download=False):
     for pid, text in texts.items():
         (text_dir / (pid + ".txt")).write_text(text, encoding="utf-8")
     build_indexes(config)
-    load_questions(config.corpus_dir)
+    load_questions(config.corpus_dir, entity=entity)
 
 
 def main():
@@ -156,11 +165,13 @@ def main():
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--entity", action="store_true", help="Use the separate entity_v1 papers")
     args = parser.parse_args()
-    manifest, questions = frozen_inputs()
+    manifest, questions = frozen_inputs(entity=args.entity)
+    suite = "entity_v1" if args.entity else "holdout_v1"
     if args.action == "validate":
         print(
-            f"Sealed holdout v1: {len(questions)} queries, {len(manifest['papers'])} disjoint papers"
+            f"Sealed {suite}: {len(questions)} queries, {len(manifest['papers'])} disjoint papers"
         )
         return
     if not args.corpus_dir:
@@ -171,7 +182,7 @@ def main():
     if args.action == "prepare":
         if not args.sources:
             parser.error("Specify a directory of public PDFs with --sources")
-        prepare(args.sources, cfg, download=args.download)
+        prepare(args.sources, cfg, download=args.download, entity=args.entity)
         return
     if not args.output_dir or args.output_dir.exists():
         parser.error("A new --output-dir is required")
@@ -184,13 +195,13 @@ def main():
     from retrieval.hybrid_search import HybridSearcher
 
     require_index(cfg)
-    rows = load_questions(cfg.corpus_dir)
+    rows = load_questions(cfg.corpus_dir, entity=args.entity)
     output = retrieve_questions(rows, HybridSearcher(cfg))
     summary = summarize_predictions(output)
     run = {
-        "suite": "holdout_v1",
+        "suite": suite,
         "dataset_provenance": "paper_disjoint_pending_human_review",
-        "manifest_sha256": sha(FROZEN / "manifest.json"),
+        "manifest_sha256": sha(ROOT / suite / "manifest.json"),
         "retrieval_config": cfg.to_dict(),
         "index_manifest": json.loads(cfg.manifest_path.read_text()),
     }

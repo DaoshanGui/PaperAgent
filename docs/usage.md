@@ -20,17 +20,30 @@ python nano_claude.py --model deepseek-flash
 
 试问“Self-RAG 的核心贡献是什么？”。用 `/corpus` 查看索引状态，`/trace` 查看回答过程。要在网页中使用示例论文，请在“论文库”更新检索索引。
 
+## 多论文问答
+
+首次安装后，按 `Ctrl+C` 停止原服务，在项目目录运行以下命令，再打开[本地网页](http://127.0.0.1:8000)。已有索引可以直接使用。
+
+```bash
+source .venvs/paperagent/bin/activate
+python -m web --strategy planned
+```
+
+1. **指定论文。** 例如“比较 Reflexion 和 Self-Refine 的核心贡献”。如果简称对应多篇论文，按提示补充完整标题或论文 ID。
+2. **核对分篇结果。** 展开“查看回答过程”，在“证据覆盖与预算”中查看每篇论文有多少段原文通过核验，哪些问题还缺证据。
+3. **查看原句。** 点击结论旁的引用，阅读器会高亮支持该结论的一个或多个片段。跨页时，点击页码切换位置。
+
 ## 启动选项
 
-先停止原服务，在项目目录运行 `source .venvs/paperagent/bin/activate`。以下选项只对本次启动生效，无需重建索引。
+以下选项仅对本次启动生效。使用 `python -m web` 前，请先激活虚拟环境。
 
 | 用途 | 命令 |
 |---|---|
 | 默认网页 | `python3 start.py` |
-| 分任务查找证据 | `python -m web --strategy planned` |
-| 试用新的段落排序 | `python -m web --ranking evidence_rerank` |
+| 分篇取证和原句定位 | `python -m web --strategy planned` |
+| 分篇取证并启用证据重排 | `python -m web --strategy planned --ranking evidence_rerank` |
 
-用 `python -m web` 启动后，手动打开[本地网页](http://127.0.0.1:8000)。终端可将命令中的 `python -m web` 换成 `python nano_claude.py`。新排序支持 `tools` 和 `planned`。
+默认策略为 `tools`。要单独启用证据重排，运行 `python -m web --ranking evidence_rerank`。在终端问答时，将命令中的 `python -m web` 换成 `python nano_claude.py`。
 
 ## 常见问题
 

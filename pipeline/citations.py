@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from domain.models import Citation, Claim, GroundingResult
+from domain.models import Citation, Claim, Excerpt, GroundingResult
 
 CITATION_PATTERN = re.compile(r"\[[ \t]*([^\[\]/\s]+)[ \t]*/[ \t]*([^\[\]/\s]+)[ \t]*\]")
 
@@ -67,6 +67,12 @@ def _claims(answer: str, audit: Mapping[str, Any]) -> list[tuple[int, int, Claim
 def bind_answer(answer: str, audit: object = None) -> GroundingResult:
     """Keep one bibliography number per paper and one identity per clickable occurrence."""
     regions = _claims(answer, audit) if isinstance(audit, Mapping) else []
+    ranges = audit.get("source_ranges", []) if regions and isinstance(audit, Mapping) else []
+    if ranges and [(r["paper_id"], r["chunk_id"]) for r in ranges] != CITATION_PATTERN.findall(
+        answer
+    ):
+        raise ValueError("Source ranges do not match the audited answer")
+    index = 0
     citations: list[Citation] = []
     numbers: dict[str, int] = {}
     cursor = 0
@@ -75,8 +81,14 @@ def bind_answer(answer: str, audit: object = None) -> GroundingResult:
         body += answer[cursor : group.start()]
         cursor = group.end()
         by_paper: dict[str, list[str]] = {}
-        for paper, chunk in dict.fromkeys(CITATION_PATTERN.findall(group[0])):
-            by_paper.setdefault(paper, []).append(chunk)
+        excerpts: dict[str, list[Excerpt]] = {}
+        for paper, chunk in CITATION_PATTERN.findall(group[0]):
+            if chunk not in by_paper.setdefault(paper, []):
+                by_paper[paper].append(chunk)
+            if ranges:
+                item = ranges[index]
+                excerpts.setdefault(paper, []).append(Excerpt(chunk, item["start"], item["end"]))
+                index += 1
         claim = next(
             (c for start, end, c in regions if start <= group.start() and group.end() <= end),
             Claim(0, "", (), kind="unverified"),
@@ -86,7 +98,16 @@ def bind_answer(answer: str, audit: object = None) -> GroundingResult:
             start = len(body)
             body += f"[{number}]"
             citations.append(
-                Citation(len(citations) + 1, number, paper, tuple(chunks), claim, start, len(body))
+                Citation(
+                    len(citations) + 1,
+                    number,
+                    paper,
+                    tuple(chunks),
+                    claim,
+                    start,
+                    len(body),
+                    tuple(excerpts.get(paper, [])),
+                )
             )
     return GroundingResult(
         body + answer[cursor:], tuple(c for _, _, c in regions), tuple(citations)

@@ -119,7 +119,8 @@ def _generation_evidence(
             if not isinstance(value, str) or not value.strip():
                 errors.append(f"evidence item {index} requires {field}")
                 break
-            required[field] = value.strip()
+            # Offsets and the evidence hash refer to the original, untrimmed text.
+            required[field] = value if field == "text" else value.strip()
         else:
             pair = (required["paper_id"], required["chunk_id"])
             if pair in seen:
@@ -137,7 +138,28 @@ def _generation_evidence(
     return records, errors
 
 
-def _audit_units(answer: str) -> list[dict[str, Any]]:
+_TRAILING_CITATIONS = re.compile(r"(?:[ \t]*" + CITATION_PATTERN.pattern + r")+")
+
+
+def _sentences_with_citations(text: str) -> list[str]:
+    """Split factual sentences, including writers who put citations after a period."""
+    parts = []
+    cursor = 0
+    for match in re.finditer(r"[。！？]+|[.!?]+(?=\s|$)", text):
+        if match.start() < cursor:
+            continue
+        end = match.end()
+        # For "Claim. [p/c] Next." the citation belongs to the first claim.
+        if token := _TRAILING_CITATIONS.match(text, end):
+            end = token.end()
+        parts.append(text[cursor:end].strip())
+        cursor = end
+    if text[cursor:].strip():
+        parts.append(text[cursor:].strip())
+    return parts
+
+
+def _audit_units(answer: str, *, precise: bool = False) -> list[dict[str, Any]]:
     """Keep a Markdown heading with its explanation and citations, without dropping text."""
     spans = [match.span() for match in re.finditer(r"[^\n]+", answer) if match[0].strip()]
     groups: list[str] = []
@@ -150,12 +172,42 @@ def _audit_units(answer: str) -> list[dict[str, Any]]:
             if not heading.fullmatch(answer[next_start:next_end].strip()):
                 end = next_end
                 index += 1
-        groups.append(answer[start:end].strip())
+        text = answer[start:end].strip()
+        if precise:
+            # Keep a trailing citation with its sentence, but never let the
+            # next cited sentence substantiate an uncited introduction.
+            groups.extend(_sentences_with_citations(text))
+        else:
+            groups.append(text)
         index += 1
     return [
         {"id": i, "text": text, "citations": CITATION_PATTERN.findall(text)}
         for i, text in enumerate(groups, start=1)
     ]
+
+
+def _attach_sources(
+    units: list[dict[str, Any]], ranges: list[dict[str, Any]], labelled: list[dict[str, Any]]
+) -> None:
+    """Bind each occurrence to the exact text that its marker represents."""
+    sources = {item["citation"]: item for item in labelled}
+    index = 0
+    for unit in units:
+        excerpts = []
+        for paper, chunk in unit["citations"]:
+            item = ranges[index]
+            token = f"[{paper}/{chunk}]"
+            if (paper, chunk) != (item["paper_id"], item["chunk_id"]):
+                raise ValueError("Mismatched source marker")
+            source = sources[token]
+            text = source["text"][item["start"] : item["end"]]
+            if not text or len(text) != item["end"] - item["start"]:
+                raise ValueError("Invalid source range")
+            excerpts.append({**source, "text": text})
+            index += 1
+        unit["excerpts"] = excerpts
+    if index != len(ranges):
+        raise ValueError("Unbound source marker")
 
 
 @dataclass
@@ -176,7 +228,16 @@ class GroundingStage:
         tasks: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Audit the generated claims after ID validation; fail closed on uncertainty."""
-        units = _audit_units(answer)
+        ranges = validation.get("source_ranges", [])
+        units = _audit_units(answer, precise=bool(ranges))
+        if ranges:
+            _attach_sources(units, ranges, labelled)
+        if tasks:
+            for unit in units:
+                cited = {cid for _, cid in unit["citations"]}
+                unit["eligible_task_ids"] = [
+                    tid for tid, task in tasks.items() if cited.intersection(task["ids"])
+                ]
         by_id = {unit["id"]: unit for unit in units}
         prompt = (
             "Audit EVERY numbered unit of the CURRENT answer against the supplied evidence. "
@@ -227,13 +288,20 @@ class GroundingStage:
             # the assertions being judged here. Audit the current draft, not past drafts.
             f"Question: {prompt_json(user_message)}\n"
             f"Answer units: {prompt_json(units)}\n"
-            f"Evidence: {prompt_json(labelled)}"
+            + (
+                "Evidence: use ONLY the excerpts in each unit for that unit's claims. "
+                "Read consecutive pieces of a split sentence together. Reject irrelevant added "
+                "citations and unsupported details even if another unit supplies the missing fact."
+                if ranges
+                else f"Evidence: {prompt_json(labelled)}"
+            )
         )
 
         if tasks:
             prompt += (
                 "\nFor every claim add task_ids, an array of string IDs of tasks actually "
-                "answered by that unit and supported by the cited passages. An overlapping "
+                "answered by that unit and supported by the cited passages. Only choose a subset "
+                "of THIS unit's eligible_task_ids. Use [] if it is empty. An overlapping "
                 "citation by itself does not answer another task. Use [] for other units. "
                 f"Tasks: {prompt_json(tasks)}"
             )
@@ -262,17 +330,29 @@ class GroundingStage:
                         f"unit {unit_id}: a cited unit must have kind=paper or limitation"
                     )
                 links = {}
+                if tasks and ranges and "task_ids" not in claim:
+                    raise ValueError(f"Unit {unit_id} requires task_ids")
                 if tasks and "task_ids" in claim:
-                    task_ids = claim["task_ids"]
-                    cited_ids = {cid for _, cid in unit["citations"]}
-                    if not isinstance(task_ids, list) or any(
-                        not isinstance(tid, str)
-                        or tid not in tasks
-                        or not cited_ids.intersection(tasks[tid]["ids"])
-                        for tid in task_ids
-                    ):
-                        raise ValueError("Claim links a task without citing its selected evidence")
+                    if not isinstance(claim["task_ids"], list):
+                        raise ValueError("task_ids must be an array")
+                    task_ids = [str(tid) if type(tid) is int else tid for tid in claim["task_ids"]]
+                    eligible = unit["eligible_task_ids"]
+                    if any(not isinstance(tid, str) or tid not in eligible for tid in task_ids):
+                        raise ValueError(
+                            f"Unit {unit_id} links a task without citing its selected evidence. "
+                            f"Choose only from {eligible} or use []."
+                        )
                     links["task_ids"] = list(dict.fromkeys(task_ids))
+                    if (
+                        ranges
+                        and kind == "paper"
+                        and claim["supported"]
+                        and any(
+                            not any(cid in tasks[tid]["ids"] for tid in task_ids)
+                            for _, cid in unit["citations"]
+                        )
+                    ):
+                        raise ValueError("Each cited source must support an assigned task")
                 normalized.append(
                     {
                         **links,
@@ -305,6 +385,7 @@ class GroundingStage:
                     errors.append(f"claim {index} has no citation in the original answer")
             audit = {
                 **audit,
+                **({"source_ranges": ranges} if ranges else {}),
                 "valid": not errors,
                 "errors": errors,
                 "failure_type": "evidence" if errors else None,

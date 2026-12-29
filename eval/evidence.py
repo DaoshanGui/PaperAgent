@@ -5,6 +5,37 @@ from __future__ import annotations
 from collections import Counter
 
 from eval.metrics import EVALUATION_STATUSES
+from pipeline.citations import CITATION_PATTERN
+
+
+def cited_ranges(row, chunks):
+    """Check ordered occurrences before slicing any text from the sealed corpus."""
+    stages = row.get("trace", {}).get("stages", [])
+    output = next((s["output"] for s in stages if s["stage"] == "Generate"), {})
+    audit = output.get("grounding_validation", {})
+    if "source_ranges" not in audit or row["status"] != "ok":
+        return None
+    pairs = CITATION_PATTERN.findall(row["answer"])
+    if (
+        not audit.get("valid")
+        or list(dict.fromkeys(cid for _, cid in pairs)) != row["predicted_citations"]
+    ):
+        raise ValueError("Citations do not match the approved answer")
+    result = {}
+    for (pid, cid), source in zip(pairs, audit["source_ranges"], strict=True):
+        start, end = source["start"], source["end"]
+        if (
+            source["paper_id"] != pid
+            or source["chunk_id"] != cid
+            or cid not in chunks
+            or chunks[cid]["paper_id"] != pid
+            or type(start) is not int
+            or type(end) is not int
+            or not 0 <= start < end <= len(chunks[cid]["text"])
+        ):
+            raise ValueError("Invalid citation range")
+        result.setdefault(cid, set()).add((start, end))
+    return {cid: sorted(spans) for cid, spans in result.items()}
 
 
 def catalogue(chunks):

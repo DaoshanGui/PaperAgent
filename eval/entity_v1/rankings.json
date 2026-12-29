@@ -1,0 +1,20 @@
+{
+  "dense": {
+    "top10_sha256": "b6bd4c2f8246bdee2c6082779a32bf8c32675b039dd324910bbaa63935b4268a",
+    "paper_all@5": 3,
+    "chunk_all@5": 0,
+    "quote_all@5": 0
+  },
+  "hybrid": {
+    "top10_sha256": "4b0d83d530ba2692b8904801f075081724e42126a1c27504644aa978d74a1ec7",
+    "paper_all@5": 2,
+    "chunk_all@5": 1,
+    "quote_all@5": 1
+  },
+  "hybrid_rerank": {
+    "top10_sha256": "bc6a340ad65ccce0135daedcb31015a38d86971b8679199b0215c7097fcdd2d3",
+    "paper_all@5": 2,
+    "chunk_all@5": 1,
+    "quote_all@5": 1
+  }
+}

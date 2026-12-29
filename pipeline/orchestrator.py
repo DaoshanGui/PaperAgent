@@ -357,7 +357,8 @@ class ResearchPipeline:
             trace, user_message, history, memory, memory_error, usage_start, token_before
         )
         router = RequestRouter(
-            self.guardrails, self.nlu, self.online_enabled, self.paper_importer is not None
+            self.guardrails, self.nlu, self.online_enabled, self.paper_importer is not None,
+            entity_rows=(lambda: self.searcher.chunks.values()) if self.budget else None,
         )
         route = router.route(user_message, history, memory_context, trace, self._execute)
         nlu = route.nlu

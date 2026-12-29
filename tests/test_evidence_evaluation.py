@@ -8,7 +8,7 @@ import pytest
 from eval.checkpoints import fingerprint
 from eval.evidence import catalogue, source_metrics, targets, trace_sources
 from eval.holdout import frozen_inputs, load_questions, validate_split
-from eval.judge_evidence import collect, identity, replay
+from eval.judge_evidence import cited_cases, collect, identity, replay
 from eval.run_evaluation import retrieve_questions, summarize_predictions
 from eval.semantic import make_case, parse_judgment, summarize
 from eval.verify_evidence import check_ranking, public_data
@@ -277,3 +277,78 @@ def test_holdout_rejects_reused_questions_and_missing_papers():
     broken[0]["evidence"][0]["paper_id"] = "other"
     with pytest.raises(ValueError):
         validate_split(manifest["papers"], broken, [], [])
+
+
+def test_entity_papers_are_sealed_and_disjoint_from_both_prior_sets(tmp_path):
+    manifest, questions = frozen_inputs(entity=True)
+    old, earlier = frozen_inputs()
+    assert len(manifest["papers"]) == 8 and len(questions) == 4
+    assert len({e["paper_id"] for q in questions for e in q["evidence"]}) == 8
+    assert not {q["id"] for q in questions}.intersection(q["id"] for q in earlier)
+    assert not {p["arxiv"].split("v")[0] for p in manifest["papers"]}.intersection(
+        p["arxiv"].split("v")[0] for p in old["papers"]
+    )
+    (tmp_path / "chunks.jsonl").write_text("local paper")
+    with pytest.raises(ValueError, match="Wrong holdout corpus"):
+        public_data("entity", tmp_path)
+
+
+def test_old_and_new_holdout_cannot_share_a_manifest(tmp_path):
+    from eval.provider_sample import holdout_public, paper_controls
+
+    assert holdout_public("entity_v1") != holdout_public("holdout_v1")
+    for fname in ("faiss.index", "bm25.pkl", "chunk_ids.json", "index_manifest.json"):
+        (tmp_path / fname).write_bytes(b"fixture")
+    old = paper_controls(tmp_path, [], holdout="holdout_v1")
+    new = paper_controls(tmp_path, [], holdout="entity_v1")
+    assert old["protocol"] != new["protocol"]
+
+
+def test_citation_judge_reconstructs_only_public_passages(example):
+    question, chunks, _ = example
+    row = {
+        "id": question["id"], "status": "ok", "predicted_citations": ["b1", "a2"],
+        "answer": "private answer", "trace": {"question": "private prompt"},
+    }
+    cases = cited_cases([question], chunks, [row])
+    case, owners = cases[question["id"]]
+    assert owners == [["a2"]]
+    assert case["items"][0]["passages"][0]["text"] == chunks["a2"]["text"]
+    assert "private" not in json.dumps(case)
+    assert identity(cases, "entity", "cited")["k"] == "all_citations"
+    failed = {**row, "status": "failed"}
+    assert cited_cases([question], chunks, [failed])[question["id"]][1] == [[]]
+    for cids in (["unlisted"], ["a2", "a2"]):
+        with pytest.raises(ValueError, match="Citations"):
+            cited_cases([question], chunks, [{**row, "predicted_citations": cids}])
+    with pytest.raises(ValueError, match="Mismatched"):
+        cited_cases([question], chunks, [{**row, "id": "wrong"}])
+
+
+def test_citation_judge_must_not_use_the_rest_of_the_chunk(example):
+    question, chunks, _ = example
+    part = dict(paper_id="A", chunk_id="a1", start=12, end=27)
+    validation = {"valid": True, "source_ranges": [part]}
+    row = {
+        "id": question["id"],
+        "status": "ok",
+        "predicted_citations": ["a1"],
+        "answer": "Answer [A/a1]",
+        "trace": {
+            "stages": [{"stage": "Generate", "output": {"grounding_validation": validation}}]
+        },
+    }
+    case, owners = cited_cases([question], chunks, [row])[question["id"]]
+    assert case["items"][0]["passages"] == [{"passage": 1, "text": "entire original"}]
+    verdict = {
+        "item": 1,
+        "verdict": "supported",
+        "reason": "exact",
+        "evidence": [{"passage": 1, "quote": "original"}],
+    }
+    (item,) = parse_judgment(json.dumps({"items": [verdict]}), case, owners)
+    assert item["spans"] == [{"chunk_id": "a1", "start": 19, "end": 27}]
+    for change in ({"end": 1000}, {"start": False}, {"chunk_id": "b1"}, {"paper_id": "B"}):
+        validation["source_ranges"] = [{**part, **change}]
+        with pytest.raises(ValueError, match="Invalid citation range"):
+            cited_cases([question], chunks, [row])
