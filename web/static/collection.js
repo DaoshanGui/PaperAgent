@@ -1,3 +1,4 @@
+import {catalog} from './catalog.js';
 import {$, el, action, download} from './ui.js';
 import {state, searchable} from './state.js';
 import {icon} from './icons.js';
@@ -10,7 +11,8 @@ function indexLabel(paper) {
   return paper.index_status === 'skipped' ? '无有效段落' : '待更新索引';
 }
 
-export function createCollection({openPaper, ask, saved}) {
+export function createCollection({openPaper, ask, refreshLibrary, saved}) {
+  const revise = catalog(refreshLibrary);
   const selected = new Set();
   const selectAll = $('select-filtered'), submit = $('ask-papers');
   const filters = createFilters(render);
@@ -63,7 +65,7 @@ export function createCollection({openPaper, ask, saved}) {
     const metadata = el('div', 'paper-meta');
     const authors = Array.isArray(paper.authors) ? paper.authors.join('、') : paper.authors;
     metadata.append(el('span', searchable(paper) ? 'ready' : 'pending', indexLabel(paper)),
-      el('span', '', [paper.format?.toUpperCase() || '原文未下载', authors, paper.venue, paper.published]
+      el('span', '', [paper.format?.toUpperCase() || '原文未下载', authors, paper.venue, paper.published, paper.edition, paper.reading]
         .filter(Boolean).join(' · ')));
     content.append(title, metadata);
     if (paper.category || paper.tags?.length) {
@@ -91,7 +93,9 @@ export function createCollection({openPaper, ask, saved}) {
     const bib = el('button', 'paper-bibtex', 'BibTeX');
     bib.title = '导出《' + paper.title + '》的 BibTeX';
     bib.onclick = action(() => exportPapers([paper.id]));
-    buttons.append(edit, bib, open);
+    const meta = el('button', 'edit-meta', '书目');
+    meta.onclick = action(() => revise(paper.id));
+    buttons.append(edit, meta, bib, open);
     item.append(check, content, star, buttons);
     return item;
   }

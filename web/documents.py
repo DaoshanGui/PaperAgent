@@ -14,6 +14,7 @@ from retrieval.corpus import load_local_corpus
 from retrieval.literature import arxiv_id
 from retrieval.provenance import document_version, verify_version
 from web.presentation import public_url
+from web.catalog import pdf_fields
 from web.store import Store, dumps
 
 
@@ -131,11 +132,20 @@ class DocumentStore:
             rows = db.execute(
                 """SELECT p.id, p.metadata, p.original, p.indexed,
                           trim(p.text, char(9,10,13,32)) != '' AS has_text,
-                          o.category, o.tags, o.favorite
+                          o.category, o.tags, o.favorite,c.reading,c.edition
                    FROM papers p LEFT JOIN paper_organization o ON p.id=o.paper_id
+                   LEFT JOIN catalog c ON c.paper_id=p.id WHERE coalesce(c.removed,0)=0
                    ORDER BY p.rowid DESC"""
             ).fetchall()
-        return [{**self.public_paper(row), **self._organization(row)} for row in rows]
+        return [
+            {
+                **self.public_paper(row),
+                **self._organization(row),
+                "reading": row["reading"] or "未读",
+                "edition": row["edition"] or "",
+            }
+            for row in rows
+        ]
 
     @staticmethod
     def _organization(row: Row) -> dict[str, Any]:
@@ -153,7 +163,9 @@ class DocumentStore:
             if not db.execute("SELECT 1 FROM papers WHERE id=?", (paper_id,)).fetchone():
                 raise KeyError(paper_id)
             db.execute("INSERT OR IGNORE INTO paper_organization(paper_id) VALUES (?)", (paper_id,))
-            row = db.execute("SELECT * FROM paper_organization WHERE paper_id=?", (paper_id,)).fetchone()
+            row = db.execute(
+                "SELECT * FROM paper_organization WHERE paper_id=?", (paper_id,)
+            ).fetchone()
             data = {**self._organization(row), **changes}
             db.execute(
                 "UPDATE paper_organization SET category=?, tags=?, favorite=? WHERE paper_id=?",
@@ -194,7 +206,11 @@ class DocumentStore:
             "format": Path(row["original"]).suffix[1:] if row["original"] else "",
             "has_original": bool(row["original"]),
             "has_text": has_text,
-            "document_status": "parsed" if has_text else "empty" if row["original"] else "missing_source",
+            "document_status": "parsed"
+            if has_text
+            else "empty"
+            if row["original"]
+            else "missing_source",
             "indexed": bool(row["indexed"]),
         }
 
@@ -241,6 +257,7 @@ class DocumentStore:
             path.unlink()
             return {"paper_id": exists["id"], "message": "这份文档已在论文库中。"}
         title, text = DocumentProcessor.parse(path, filename)
+        inferred = pdf_fields(path) if not metadata else {}
         destination = self.root / "originals" / (pid + path.suffix)
         begin_commit("import")
         path.replace(destination)
@@ -248,6 +265,7 @@ class DocumentStore:
             "paper_id": pid,
             "title": title,
             "source": f"local:{pid}",
+            **inferred,
             **(metadata or {}),
             "pdf_sha256": digest,
         }

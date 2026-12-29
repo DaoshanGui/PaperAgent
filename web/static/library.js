@@ -7,7 +7,7 @@ export function createLibrary({setView, openPaper, loadStatus, updated, ask}) {
   const streams = new Map();
   let revision = 0;
   let paperRequest = 0;
-  const collection = createCollection({openPaper, ask, saved(data) {
+  const collection = createCollection({openPaper, ask, refreshLibrary: refresh, saved(data) {
     // Ignore any earlier GET that could roll this edit back in the UI.
     paperRequest++;
     const current = state.papers.find(p => p.id === data.id);

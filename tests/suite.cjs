@@ -41,6 +41,13 @@ async function main() {
       return [...p.querySelectorAll('mark')].map(m=>m.innerText);
     }), ['ＲＡＧ','ﬁrst','Straße']);
     console.log('sessions ok',job);
+    await click('#show-library');
+    await click('#manage-catalog');
+    await at('#catalog input[type=checkbox]').first().check();
+    await at('#catalog').getByRole('button',{name:'在读',exact:true}).click();
+    await at('#catalog .surface small').filter({hasText:'在读'}).first().waitFor();
+    await at('#catalog').getByRole('button',{name:'关闭'}).click();
+    console.log('catalog ok');
     assert.deepEqual(await get('/_fixture/usage'), []);
     assert.deepEqual(errors,[]);
   } catch (error) {

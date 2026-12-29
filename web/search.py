@@ -73,7 +73,10 @@ def papers(db: sqlite3.Connection, terms: list[str]) -> Iterator[dict[str, Any]]
     # Searching the imported text also covers papers not yet in the vector index.
     where, args = candidates(db, "papers", terms)
     for row in db.execute(
-        "SELECT id,metadata,text FROM papers WHERE " + where + " ORDER BY rowid DESC", args
+        "SELECT id,metadata,text FROM papers WHERE id NOT IN (SELECT paper_id FROM catalog WHERE removed) AND "
+        + where
+        + " ORDER BY rowid DESC",
+        args,
     ):
         body = fold(row["text"])
         if all(t in body for t in terms):

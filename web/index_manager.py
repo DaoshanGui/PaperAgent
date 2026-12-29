@@ -25,7 +25,9 @@ from web.store import ScopeUnavailable, Store, dumps
 
 
 def _snapshot_rows(db: Connection) -> list[Row]:
-    return db.execute("SELECT id, metadata, text, original FROM papers ORDER BY rowid").fetchall()
+    return db.execute(
+        "SELECT id, metadata, text, original FROM papers WHERE id NOT IN (SELECT paper_id FROM catalog WHERE removed=1) ORDER BY rowid"
+    ).fetchall()
 
 
 def _index_report(rows: list[Row], covered: set[str], chunk_count: int) -> dict[str, Any]:
@@ -57,6 +59,11 @@ def _versions(rows: list[Row]) -> dict[str, dict[str, str]]:
         r["id"]: {
             "document": DocumentProcessor.identity(r).document_version,
             "text": document_version(None, r["text"]),
+            **(
+                {"catalog": str(rev)}
+                if (rev := json.loads(r["metadata"]).get("catalog_revision"))
+                else {}
+            ),
         }
         for r in rows
         if r["text"].strip()
@@ -78,8 +85,12 @@ class IndexManager:
     def config(self) -> RetrievalConfig:
         active = self.store.setting("active_index")
         config = replace(self.base_config, corpus_dir=Path(active)) if active else self.base_config
-        if self.stale:
-            blocked = set(config.excluded_paper_ids) | self.stale
+        with self.store.connect() as db:
+            unavailable = {
+                r[0] for r in db.execute("SELECT paper_id FROM catalog WHERE removed OR pending")
+            }
+        if self.stale or unavailable:
+            blocked = set(config.excluded_paper_ids) | self.stale | unavailable
             config = replace(config, excluded_paper_ids=tuple(sorted(blocked)))
         return config
 
@@ -104,7 +115,7 @@ class IndexManager:
         with self.store.connect() as db:
             sync_sources(db, self.base_config, self.root / "originals", indexed)
             if expected:
-                rows = _snapshot_rows(db)
+                rows = db.execute("SELECT id, metadata, text, original FROM papers").fetchall()
                 for row in rows:
                     pid = row["id"]
                     if pid not in indexed:
@@ -115,7 +126,8 @@ class IndexManager:
                     except OSError:
                         stale.add(pid)
                 stale.update(indexed.difference(row["id"] for row in rows))
-            self._set_coverage(db, indexed - stale)
+            unavailable = {r[0] for r in db.execute("SELECT paper_id FROM catalog WHERE pending")}
+            self._set_coverage(db, indexed - stale - unavailable)
         self.stale = stale
         self.skipped = set(expected) - indexed
 
@@ -123,17 +135,27 @@ class IndexManager:
         """Check before enqueueing and check the actual snapshot again at execution."""
         config = pinned or self.config
         with self.store.connect() as db:
-            ready = {row[0] for row in db.execute("SELECT id FROM papers WHERE indexed=1")}
+            ready = {
+                row[0]
+                for row in db.execute(
+                    "SELECT id FROM papers WHERE indexed=1 AND id NOT IN (SELECT paper_id FROM catalog WHERE removed OR pending)"
+                )
+            }
         ready.difference_update(config.excluded_paper_ids)
         if pinned is not None:
             # Reuse the validation for unchanged files, never for a different
             # selection or index generation's database/exclusion state.
             paths = (
-                pinned.manifest_path, pinned.chunks_path, pinned.papers_meta_path,
-                pinned.dense_index_path, pinned.dense_ids_path, pinned.sparse_index_path,
+                pinned.manifest_path,
+                pinned.chunks_path,
+                pinned.papers_meta_path,
+                pinned.dense_index_path,
+                pinned.dense_ids_path,
+                pinned.sparse_index_path,
             )
             coverage = cached(
-                "verified-coverage", paths,
+                "verified-coverage",
+                paths,
                 (pinned.index_version, pinned.dense_model, pinned.random_seed),
                 lambda: frozenset(index_status(pinned)["paper_ids"]),
             )
@@ -185,6 +207,7 @@ class IndexManager:
                 raise ValueError("构建期间论文库发生变化，请重新更新索引。")
             db.execute("INSERT OR REPLACE INTO settings VALUES ('active_index',?)", (str(target),))
             db.execute("INSERT OR REPLACE INTO settings VALUES ('previous_index',?)", (backup,))
+            db.execute("UPDATE catalog SET pending=0 WHERE removed=0")
             self._set_coverage(db, covered)
         self.stale.clear()
 
@@ -246,7 +269,11 @@ class IndexManager:
                 versions = _versions([r for r in rows if r["id"] in covered])
             except OSError as exc:
                 raise ValueError("上一版本的原文不可读，当前索引未切换。") from exc
-            if expected and any(expected.get(pid) != versions.get(pid) for pid in covered):
+            if any(
+                (expected or "catalog" in versions.get(pid, {}))
+                and expected.get(pid) != versions.get(pid)
+                for pid in covered
+            ):
                 raise ValueError("上一版本对应的文档已变化，当前索引未切换。")
             undo = current if not self.stale and index_status(self.config)["ready"] else None
             begin_commit("rollback")
@@ -273,8 +300,10 @@ class IndexManager:
 
         directory = self.root / "indexes" / uuid4().hex
         directory.mkdir()
-        config = IndexBuildConfig(**vars(replace(self.base_config, corpus_dir=directory)),
-                                  reuse_from=self.config.corpus_dir)
+        config = IndexBuildConfig(
+            **vars(replace(self.base_config, corpus_dir=directory)),
+            reuse_from=self.config.corpus_dir,
+        )
         source = directory / "documents.jsonl"
         try:
             source.write_text("\n".join(map(dumps, documents)), encoding="utf-8")
