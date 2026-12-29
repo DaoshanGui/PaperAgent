@@ -63,7 +63,7 @@ def _markdown(data: Comparison) -> str:
         "",
         "## 回答",
         "",
-        markdown_literal(data.answer),
+        data.markdown or markdown_literal(data.answer),
         "",
         "## 证据对照",
         "",
@@ -145,6 +145,7 @@ def research_router(store: Store, documents: DocumentStore) -> APIRouter:
                 {
                     "number": p.number,
                     "title": p.ref.title,
+                    "outside_task": p.outside_task,
                     "citation": p.ref.citation,
                     "notice": p.notice if not p.entries else "",
                     "entries": p.entries,

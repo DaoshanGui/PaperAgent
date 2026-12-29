@@ -38,7 +38,7 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
     selectedAnchors = [];
     textOffsets = new WeakMap();
   }
-  async function openReference(ref, instance = null, jobId = null, {deferHints = false} = {}) {
+  async function openReference(ref, instance = null, jobId = null, {deferHints = true} = {}) {
     const paper = state.papers.find(p => p.id === ref.paper_id) || ref;
     const owner = {...paper, id: ref.paper_id};
     const source = jobId ? {job_id: jobId, citation_id: instance.id} : null;
@@ -51,7 +51,7 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
     link.rel = 'noopener noreferrer';
     return link;
   }
-  async function openPaper(paper, {locations = [], instance, source, resume, noteId, findText = '', deferHints = false} = {}) {
+  async function openPaper(paper, {locations = [], instance, source, resume, noteId, findText = '', deferHints = true} = {}) {
     if ($('reader').hidden) returnFocus = document.activeElement;
     const request = ++readerRequest;
     release();

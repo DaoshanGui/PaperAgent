@@ -132,7 +132,7 @@ async function show(turn, openReference) {
       return;
     }
     const entries = papers.flatMap(p => p.entries);
-    const gaps = papers.filter(p => !p.number || p.gaps.length).length;
+    const gaps = papers.filter(p => (!p.number && !p.outside_task) || p.gaps.length).length;
     $('evidence-count').textContent = papers.length + ' 篇论文 · ' + entries.length + ' 处引用'
       + (gaps ? ' · ' + gaps + ' 篇待核对' : '');
     body.replaceChildren(el('p', 'evidence-question', turn.question), tableFor(papers, turn, openReference));

@@ -14,6 +14,7 @@ from web.bibliography import Reference, metadata_for, reference
 from web.citation_views import claim_text
 from web.documents import DocumentStore
 from web.reader import read_page
+from web.answer_markdown import answer_markdown
 from web.search import AnswerText
 from web.session_store import paper_scope
 from web.store import Store
@@ -42,9 +43,12 @@ class Paper:
     entries: list[Entry] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
     unmatched: bool = False
+    outside_task: bool = False
 
     @property
     def notice(self) -> str:
+        if self.outside_task:
+            return "本轮未涉及"
         if self.unmatched:
             return "未匹配到引用"
         return "仅定位到论文" if self.number else "尚缺证据"
@@ -55,6 +59,7 @@ class Comparison:
     question: str
     answer: str
     papers: list[Paper]
+    markdown: str = ""
 
 
 class VisibleAnswer(AnswerText):
@@ -199,10 +204,10 @@ def cited_references(store: Store, job_id: str) -> list[Reference]:
     return [reference(pid, metadata.get(pid, {}), saved) for pid, saved in refs.items()]
 
 
-def _unmatched(trace: dict[str, Any], turn: SavedTurn) -> list[str]:
+def unmatched_names(
+    trace: dict[str, Any], question_text: str, refs: dict[str, dict[str, Any]]
+) -> list[str]:
     """Older strategies retain names but no task ledger. Only compare visible, literal names."""
-    if turn.scope:
-        return []
     for stage in reversed(_records(trace.get("stages"))):
         if stage.get("stage") != "NLU" or stage.get("status") != "ok":
             continue
@@ -211,10 +216,9 @@ def _unmatched(trace: dict[str, Any], turn: SavedTurn) -> list[str]:
         if not isinstance(names, list) or len(names) < 2:
             return []
         citations = PaperIndex(
-            {"paper_id": pid, "title": str(ref.get("title") or "")}
-            for pid, ref in turn.refs.items()
+            {"paper_id": pid, "title": str(ref.get("title") or "")} for pid, ref in refs.items()
         )
-        question = normalized(turn.question)
+        question = normalized(question_text)
         unmatched: dict[str, str] = {}
         for name in names:
             if not isinstance(name, str):
@@ -317,11 +321,22 @@ def comparison(store: Store, documents: DocumentStore, job_id: str) -> Compariso
         if entries:
             _passages(documents, pid, entries)
         papers.append(
-            Paper(record, saved.get("number"), [e for _, e in entries], missing.get(pid, []))
+            Paper(
+                record,
+                saved.get("number"),
+                [e for _, e in entries],
+                missing.get(pid, []),
+                outside_task=bool(turn.refs and not saved and pid not in targets),
+            )
         )
     for target, gaps in unresolved.items():
         papers.append(Paper(reference("", {}, {"title": target}), None, gaps=gaps))
-    if not targets and not unresolved:
-        for name in _unmatched(trace, turn):
+    if not targets and not unresolved and not turn.scope:
+        for name in unmatched_names(trace, turn.question, turn.refs):
             papers.append(Paper(reference("", {}, {"title": name}), None, unmatched=True))
-    return Comparison(turn.question, "".join(visible.parts).strip(), papers)
+    markdown = answer_markdown(turn.result.get("answer_html") or "")
+    if warning := turn.result.get("coverage_warning"):
+        from web.note_export import markdown_literal
+
+        markdown = "> " + markdown_literal(warning) + "\n\n" + markdown
+    return Comparison(turn.question, "".join(visible.parts).strip(), papers, markdown)

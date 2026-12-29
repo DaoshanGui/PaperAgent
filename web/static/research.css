@@ -82,3 +82,5 @@
   .evidence-table tbody td + td { padding-top: 0; }
   #evidence-dialog .evidence-table button { min-height: 36px; }
 }
+
+.coverage-warning { padding: 12px 16px; background: #fff3df; border-radius: 9px; color: #85551c; }

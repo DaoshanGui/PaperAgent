@@ -111,6 +111,7 @@ export function renderAnswer(turn, openReference) {
       entries.get(ref).push(instance);
     }
   }
+  if (result.coverage_warning) answer.prepend(el('p', 'coverage-warning', result.coverage_warning));
   fragment.append(answer, copyActions(answer, result.references, result.citations));
   if (result.references.length) fragment.append(bibliography(turn, openReference, entries));
   else if (paperScope()?.length || result.trace?.stages?.some(s => s.details?.some(d => d.label === '尚缺证据' || d.label === '对比目标'))) {

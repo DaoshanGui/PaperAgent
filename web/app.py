@@ -28,6 +28,7 @@ from retrieval.config import RetrievalConfig
 from retrieval.literature import ArxivSearch
 from web.citation_views import public_citations
 from web.documents import DocumentProcessor
+from web.evidence import unmatched_names
 from web.jobs import Scheduler, Stopped
 from web.library import Library
 from web.library_sources import UPLOAD_SUFFIXES
@@ -178,7 +179,7 @@ class Workspace:
         question = request.text
         saved = self.store.load_session(session_id)
         state = AgentState(**saved.state)
-        runtime = {**self.config, "retrieval": asdict(config), "online_enabled": request.online_enabled}
+        runtime = {**self.config, "cache_search": True, "retrieval": asdict(config), "online_enabled": request.online_enabled}
         ids = self.store.session_header(session_id).get("paper_ids")
         if ids is not None:
             self.library.indexes.require_scope(ids, pinned=config)
@@ -208,6 +209,9 @@ class Workspace:
                 if not limited and stage.stage in {"Reflect", "Generate"}:
                     display_answer = "这轮回答未能完成。请展开下方“查看回答过程”，查看失败步骤和原因。"
         references, citations = public_citations(result, self.library)
+        coverage = []
+        if not result.trace.plan and result.action in ("answer", "partial_answer"):
+            coverage = unmatched_names(result.trace.to_dict(), question, {r["paper_id"]: r for r in references})
         if ids is not None:
             allowed = set(ids)
             if any(row["paper_id"] not in allowed for row in (*result.evidence, *references, *citations)):
@@ -215,6 +219,8 @@ class Workspace:
         public = {"answer_html": answer_html(display_answer, references, result.citation_instances),
                   "references": references, "citations": citations,
                   "action": result.action, "trace": readable_trace(result.trace), "usage": result.usage}
+        if coverage:
+            public["coverage_warning"] = "本轮未匹配到以下对象的引用，请核对后再使用结论。" + "、".join(coverage)
         publish({"type": "progress", "message": "正在保存回答和引用"})
         begin_commit('chat')
         self.store.save_turn(saved, job_id, state, result.trace, public)

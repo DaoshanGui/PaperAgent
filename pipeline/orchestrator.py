@@ -33,6 +33,7 @@ from pipeline.usage import summarize_usage
 from retrieval.config import RetrievalConfig
 from retrieval.hybrid_search import HybridSearcher
 from retrieval.literature import ArxivSearch
+from retrieval.result_cache import CachedSearcher
 
 if TYPE_CHECKING:
     from agent import AgentState
@@ -163,6 +164,7 @@ class ResearchPipeline:
             self.budget = TurnBudget(self.runtime_config.get("agent_budget", {}))
             client = BudgetedClient(client, self.budget)
         self.stage_client = client
+        local_search = CachedSearcher if self.runtime_config.get("cache_search") else HybridSearcher
         scope = self.runtime_config.get("paper_scope")
         self.paper_scope = None
         if scope is not None:
@@ -173,12 +175,12 @@ class ResearchPipeline:
             if searcher is not None:
                 raise ValueError("A scoped request must use its own index reader")
             self.paper_scope = frozenset(scope)
-            searcher = HybridSearcher(self.config, paper_ids=self.paper_scope)
+            searcher = local_search(self.config, paper_ids=self.paper_scope)
         self.online_enabled = scope is None and self.runtime_config.get("online_enabled", False) is True
         self.literature = literature or ArxivSearch()
         self.paper_importer = paper_importer if scope is None else None
         self.profile_store = None
-        self.searcher = searcher if searcher is not None else HybridSearcher(self.config)
+        self.searcher = searcher if searcher is not None else local_search(self.config)
         self.guardrails = GuardrailsStage(client, scoped=scope is not None)
         self.nlu = NLUStage(client, planning=self.budget is not None, scoped=scope is not None)
         self.refiner = None
