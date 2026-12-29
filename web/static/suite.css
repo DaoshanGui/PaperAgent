@@ -33,3 +33,11 @@
 .drawing .pdf-sheet { cursor:crosshair; }
 .figure-rect { position:absolute; outline:2px solid #da7920; background:#ef912633; pointer-events:none; z-index:4; }
 @media (max-width:760px) { #reader-spread { flex-direction:column; } }
+
+.resource-list { padding:12px; border:1px solid var(--line); border-radius:10px; margin:8px 0; }
+.resource-list summary { cursor:pointer; }
+.resource-items { max-height:215px; overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere; }
+.project-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,305px),1fr)); gap:12px; margin-top:14px; }
+.panel .surface { margin-top:12px; }
+.panel .text-link { text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.panel [role=alert] { color:#aa5024; }

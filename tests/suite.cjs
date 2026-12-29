@@ -80,6 +80,22 @@ async function main() {
     await at('#source-page-77 img').waitFor();
     await click('#close-reader');
     console.log('reader ok');
+    const project=at('#projects');
+    const projectButton = name=>project.getByRole('button',{name,exact:true}).click();
+    await click('#show-projects');
+    await projectButton('新建项目');
+    await project.getByLabel('项目名称').fill('检索比较');
+    await project.getByLabel('任务（每行一项）').fill('核实来源');
+    await project.locator('summary').first().click();
+    await project.getByLabel('Passage Retrieval at Scale').check();
+    await project.locator('summary').nth(1).click();
+    await project.getByLabel('阅读材料').check();
+    await projectButton('保存项目');
+    await Promise.all([page.waitForResponse(r=>r.request().method()==='PUT' && r.url().includes('/api/projects/')),project.getByLabel('核实来源').check()]);
+    await project.getByRole('checkbox',{checked:true}).waitFor();
+    await projectButton('关闭');
+    assert.equal((await get('/api/projects'))[0].tasks[0].done,true);
+    console.log('projects ok');
     assert.deepEqual(await get('/_fixture/usage'), []);
     assert.deepEqual(errors,[]);
   } catch (error) {

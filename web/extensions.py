@@ -19,4 +19,17 @@ def install(db: sqlite3.Connection) -> None:
         version TEXT NOT NULL, page INTEGER NOT NULL, x REAL, y REAL, width REAL, height REAL,
         caption TEXT NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS figures_by_paper ON figure_notes(paper_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS projects(
+        id TEXT PRIMARY KEY,title TEXT NOT NULL, goal TEXT NOT NULL, tasks TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0)""")
+    for name, target in (
+        ("papers", "papers"),
+        ("sessions", "sessions"),
+        ("notes", "paper_notes"),
+        ("figures", "figure_notes"),
+    ):
+        db.execute(f"""CREATE TABLE IF NOT EXISTS project_{name}(
+            project TEXT REFERENCES projects(id) ON DELETE CASCADE,
+            resource TEXT REFERENCES {target}(id) ON DELETE CASCADE,
+            PRIMARY KEY(project,resource))""")
     local_search.install(db)

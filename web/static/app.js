@@ -1,3 +1,4 @@
+import {projects} from './projects.js';
 import {$, el, notify, api, action} from './ui.js';
 import {state, write} from './state.js';
 import {profileEditor} from './profile.js';
@@ -31,6 +32,8 @@ const library = createLibrary({setView, openPaper, loadStatus, updated: () => ch
 const chat = createChat({setView, openPaper: previewPaper, openReference, showProfile, profileChanged, refreshLibrary: library.refresh, choose: library.choose});
 const center = createNoteCenter({setView, openPaper: previewPaper, actions: noteActions});
 const nav = navigation({selectSession: chat.selectSession, openPaper: previewPaper, searchNotes: center.open});
+
+projects({chat, openPaper:previewPaper, dismiss:nav.dismiss});
 
 function setView(view) {
   state.activeView = view;

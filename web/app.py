@@ -38,6 +38,7 @@ from web.presentation import answer_html, readable_trace, session_metrics
 from web.profile import profile_router
 from web.reader import reader_router
 from web.research import research_router
+from web.projects import project_router
 from web.catalog import catalog_router
 from web.search import search_router
 from web.store import ScopeUnavailable, Store
@@ -290,6 +291,7 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
 
     app = FastAPI(title="PaperAgent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.workspace = workspace
+    app.include_router(project_router(workspace.library))
     app.include_router(catalog_router(workspace.library))
     app.include_router(reader_router(workspace.library.documents))
     app.include_router(research_router(workspace.store, workspace.library.documents))
