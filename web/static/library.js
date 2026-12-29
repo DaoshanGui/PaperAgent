@@ -2,17 +2,18 @@ import {$, el, notify, api, action} from './ui.js';
 import {state, pending} from './state.js';
 import {watchJob, cancelButton} from './jobs.js';
 
-export function createLibrary({setView, openPaper, loadStatus}) {
+export function createLibrary({setView, openPaper, loadStatus, updated}) {
   const streams = new Map();
   let revision = 0;
   let paperRequest = 0;
-  async function loadPapers() {
+  async function loadPapers(refreshHome = true) {
     const request = ++paperRequest;
     const data = await api('/api/papers');
     if (request !== paperRequest) return;
     state.papers = data;
     $('paper-count').textContent = state.papers.length;
     renderPapers();
+    if (refreshHome) updated();
   }
   function renderPapers() {
     const search = $('paper-search').value.trim().toLocaleLowerCase();
@@ -92,5 +93,5 @@ export function createLibrary({setView, openPaper, loadStatus}) {
     try { await api('/api/library/index', {method: 'POST'}); }
     finally { await loadLibraryJobs(); }
   });
-  return {refresh};
+  return {refresh, loadPapers};
 }

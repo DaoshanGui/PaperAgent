@@ -58,6 +58,28 @@ def resolve_citation(store: SessionStore, paper_id: str, version: str, note: New
     return note.claim.strip() or cited["claim"]
 
 
+def recent_notes(store):
+    """A bounded home view. Only the reader loads the full note and its anchors."""
+    with store.connect() as db:
+        rows = db.execute(
+            "SELECT id,paper_id,comment,claim,anchors FROM paper_notes ORDER BY rowid DESC LIMIT 3"
+        )
+        items = []
+        for row in rows:
+            anchors = json.loads(row["anchors"])
+            if not anchors:
+                continue
+            first = anchors[0]
+            text = row["comment"] or row["claim"] or first["quote"]
+            items.append({
+                "id": row["id"],
+                "paper_id": row["paper_id"],
+                "page": first["page"],
+                "text": text[:120],
+            })
+        return items
+
+
 def notes_router(library, store):
     router = APIRouter(prefix="/api/papers/{paper_id}/notes")
 

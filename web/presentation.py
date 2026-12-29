@@ -43,7 +43,21 @@ def public_url(value):
     return value if parsed.scheme in {"https", "http"} and parsed.netloc else ""
 
 
-def answer_html(answer, references, citations=()):
+def _highlight_code(text, language):
+    # Only highlight bounded, explicitly labelled fences in the final public answer.
+    if len(text) > 16000 or language.lower() not in {
+        "python", "py", "json", "javascript", "js", "sql", "bash", "r", "tex", "latex"
+    }:
+        return ""
+    from pygments import highlight
+    from pygments.formatters import HtmlFormatter
+    from pygments.lexers import get_lexer_by_name
+
+    lexer = get_lexer_by_name(language.lower(), stripnl=False, ensurenl=False)
+    return highlight(text, lexer, HtmlFormatter(nowrap=True, classprefix="syntax-"))
+
+
+def answer_html(answer, references, citations=(), *, highlight_code=True):
     # The browser renders bibliography cards separately from the answer body.
     if references:
         answer = answer.rsplit("\n\n参考文献\n", 1)[0]
@@ -60,6 +74,11 @@ def answer_html(answer, references, citations=()):
         markers[key] = citation
         answer = answer[:start] + key + answer[end:]
     md = MarkdownIt("commonmark", {"html": False}).enable("table")
+    if highlight_code:
+        # A highlighter may split a placeholder across multiple spans.
+        md.options["highlight"] = lambda text, lang, attrs: (
+            "" if marker in text else _highlight_code(text, lang)
+        )
     tokens = md.parse(answer)
     numbers = {str(ref["number"]) for ref in references}
     pattern = re.compile(marker + r"x\d+x" if citations else r"\[(\d+)\]")
@@ -97,7 +116,7 @@ def streaming_answer_html(text):
         return f"[{numbers[paper_id]}]"
 
     text = re.sub(r"(?:\[S[0-9]+\])+", "[待核对]", text)
-    return answer_html(CITATION_PATTERN.sub(number, text), [])
+    return answer_html(CITATION_PATTERN.sub(number, text), [], highlight_code=False)
 
 
 LABELS = {

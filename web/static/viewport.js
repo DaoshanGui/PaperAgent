@@ -99,6 +99,7 @@ export function pdfViewport(content, pages, load, render) {
   }
   return {
     jump, close,
+    current: () => tops.length ? pageAt(content.scrollTop + content.clientHeight * .3) + 1 : 1,
     page: number => slots.get(number - 1)?.ready,
     visible: () => [...slots.values()].map(s => s.page).filter(Boolean).sort((a,b) => a.page - b.page)
   };

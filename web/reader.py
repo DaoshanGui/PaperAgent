@@ -46,14 +46,25 @@ def reader_router(documents: DocumentStore) -> APIRouter:
         _version(path, version)
         return {"document_version": version, "page_count": len(pages), "pages": pages}
 
-    @router.get("/reader/pages/{number}")
-    def page(paper_id: str, number: int, version: str):
+    def read_page(paper_id: str, number: int, version: str, *, layout: bool):
         row = documents.reader_source(paper_id)
         path = Path(row["original"])
         _version(path, version)
-        layout = DocumentProcessor.pages(row, layout=True, page_number=number)[0]
+        data = DocumentProcessor.pages(row, layout=layout, page_number=number)[0]
         _version(path, version)
-        return layout
+        return data
+
+    @router.get("/reader/pages/{number}")
+    def page(paper_id: str, number: int, version: str):
+        return read_page(paper_id, number, version, layout=True)
+
+    @router.get("/reader/preview/{number}")
+    def preview(paper_id: str, number: int, version: str, start: int, end: int):
+        # Offsets count Unicode code points. A single text page can be an entire book.
+        text = read_page(paper_id, number, version, layout=False)["text"]
+        if not 0 <= start < end <= len(text):
+            raise HTTPException(422, "引用位置超出原文范围。")
+        return {"text": text[start:min(end, start + 240)], "truncated": end - start > 240}
 
     @router.get("/pages/{number}.png")
     def image(paper_id: str, number: int, version: str | None = None):

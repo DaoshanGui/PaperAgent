@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 132" fill="none">
+  <defs>
+    <linearGradient id="ridge" x2="0" y2="1"><stop stop-color="#90baa4"/><stop offset="1" stop-color="#dfebe1"/></linearGradient>
+    <pattern id="lines" width="4" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(34)"><path d="M0 0v5" stroke="#376d58" stroke-opacity=".28"/></pattern>
+    <path id="pine" d="m0 0-4 10 2-1-4 10 3-2-5 11h7v6h2v-6h7L3 17l3 2L2 9l2 1z" fill="#265f4f"/>
+  </defs>
+  <circle cx="211" cy="43" r="29" fill="#edbc70"/>
+  <path d="M189 26h-52m-31 10h80m37 2h63m-78 9h96M17 75h58m154-11h83" stroke="#fafbf7" stroke-width="2"/>
+  <path d="M24 85q33-10 69-33l12 6 25-19 33 23 30-16 15 9 18-5 62 36-139 27Z" fill="#dbe9e1"/>
+  <path d="m66 91 41-22 33-7 19-13 18 8 17-16 21 17 10 2 42 23-109 30Z" fill="url(#ridge)"/>
+  <path d="m110 90 44-22 40-27-16 23 6-4-10 17 36-11 56 21-106 24Z" fill="url(#lines)"/>
+  <path d="M40 84c28-3 50-25 75-18s35 19 63 20l55-20 46 19-116 30Z" fill="#7da994"/>
+  <path d="M49 85q30-12 52-8c34 9 49 23 81 9 47-21 54-13 92-3l-114 29Z" fill="#467e68"/>
+  <path d="m66 24 10 4 8-8m-46 24 8 2 4-6m40-26 6 1 4-5" stroke="#366659" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <use href="#pine" x="245" y="51"/><use href="#pine" x="256" y="60"/><use href="#pine" transform="translate(232 67) scale(.6)"/>
+  <use href="#pine" transform="translate(81 54) scale(.9)"/><use href="#pine" transform="translate(70 65) scale(.62)"/>
+  <path d="M150 116Q102 95 20 98l13-10h257l14 10q-88-3-134 18-10 6-20 0" fill="#24594a"/>
+  <path d="M160 113Q100 86 27 94l18-15q74-4 115 26 41-30 115-26l18 15q-73-8-133 19Z" fill="#fff7df" stroke="#366954" stroke-width="1.6"/>
+  <path d="M160 110q-52-28-125-20m125 20q52-28 125-20M160 107q-43-27-119-22m119 22q43-27 119-22" stroke="#bdab7d"/>
+  <path d="M160 107q-42-26-119-25l13-9q60-1 106 30 46-31 106-30l13 9q-77-1-119 25" fill="#fffef9" stroke="#366954" stroke-width="1.3"/>
+  <path d="m220 92 14-3 17 17-10-2-3 6z" fill="#d89845"/>
+</svg>

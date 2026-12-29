@@ -30,7 +30,7 @@ from web.documents import DocumentProcessor
 from web.jobs import Scheduler, Stopped
 from web.library import Library
 from web.library_sources import UPLOAD_SUFFIXES
-from web.notes import notes_router
+from web.notes import notes_router, recent_notes
 from web.presentation import answer_html, readable_trace, session_metrics
 from web.profile import profile_router
 from web.reader import reader_router
@@ -50,6 +50,10 @@ class Workspace:
     def __init__(self, config, data_dir, *, pipeline_factory=None, index_builder=None):
         self.config, self.root = config, Path(data_dir).resolve()
         self.store = Store(self.root)
+        # Browsers can open different workspaces on the same localhost port.
+        with self.store.connect() as db:
+            db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('workspace_id',?)", (uuid4().hex,))
+        self.workspace_id = self.store.setting("workspace_id")
         self.library = Library(self.store, self.root, RetrievalConfig.from_mapping(config))
         self.library.bootstrap()
         self.pipeline_factory = pipeline_factory or ResearchPipeline.build
@@ -217,9 +221,13 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
             present for key, present in health["index_files"].items() if key != "manifest"
         ):
             status = "missing"
-        return {"model": config["model"], "api_key_ready": has_api_key(config),
+        return {"workspace_id": workspace.workspace_id, "model": config["model"], "api_key_ready": has_api_key(config),
                 "can_rollback": bool(workspace.store.setting("previous_index")),
                 "corpus_status": status, "paper_count": max(0, health["paper_count"] - len(current.excluded_paper_ids)) if health["index_ready"] else 0}
+
+    @app.get("/api/notes/recent")
+    def latest_notes():
+        return recent_notes(workspace.store)
 
     @app.get("/api/sessions")
     def sessions():

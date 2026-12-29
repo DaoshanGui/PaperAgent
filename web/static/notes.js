@@ -43,12 +43,13 @@ export function notebook({el, api, action, refresh}) {
     $('toggle-notes').disabled = !next?.has_original;
     $('export-notes').disabled = true;
   }
-  function display(items) {
+  function display(items, activeId) {
     notes = items;
     $('toggle-notes').textContent = '本篇笔记 · ' + items.length;
     $('export-notes').disabled = !items.length;
     $('note-list').replaceChildren(...items.map(note => {
       const item = el('li');
+      if (note.id === activeId) item.className = 'active-note';
       item.append(el('blockquote', '', note.anchors.map(a => a.quote).join('\n')));
       if (note.claim) item.append(el('p', '', '回答结论：' + note.claim));
       if (note.comment) item.append(el('p', '', '我的批注：' + note.comment));
@@ -65,6 +66,10 @@ export function notebook({el, api, action, refresh}) {
       }));
       return item;
     }));
+    if (activeId) {
+      showList(true);
+      $('note-list').querySelector('.active-note')?.scrollIntoView({block: 'nearest'});
+    }
     if (!items.length) $('note-list').append(el('li', '', '还没有笔记。选中原文后点击“划线批注”。'));
   }
   function edit(anchors, claim = '', existing = null, citation = null) {

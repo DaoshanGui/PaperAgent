@@ -43,6 +43,11 @@ def prepare(root, patch, *, planned=False):
     }
     app = create_app(config, root / "data")
     release = threading.Event()
+    calls = []
+
+    @app.get("/_fixture/usage")
+    def usage():
+        return list(calls)
 
     @app.post("/_fixture/continue")
     def resume():
@@ -66,6 +71,8 @@ def prepare(root, patch, *, planned=False):
             claim["task_ids"] = ["1"]
 
     def transport(system, messages, **kwargs):
+        payload = json.dumps([system, messages], ensure_ascii=False)
+        calls.append(len(payload))
         if "Collect evidence" in system:
             if not any(m["role"] == "tool" for m in messages):
                 yield AssistantTurn(

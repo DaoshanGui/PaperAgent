@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 
 const base = process.argv[2];
 const measureOnly = process.argv.includes('--measure');
+const workbench = require('./workbench.cjs');
 const sessionDetail = /^\/api\/sessions\/[^/?]+$/;
 
 async function inspectReader(page, requests) {
@@ -71,12 +72,16 @@ async function ask(page, question) {
 async function inspectCitations(page, requests) {
   requests.length = 0;
   await ask(page, 'Explain the method');
+  assert.equal(await page.locator('#question').inputValue(), '');
+  assert.equal(await page.evaluate(() => Object.values(localStorage).includes('Explain the method')), false);
   assert.equal(await page.locator('.save-citation').count(), 0);
+  assert.equal(await page.locator('.copy-actions').count(), 0);
   assert.equal(await page.locator('button.citation').count(), 0);
   await releaseGrounding(page);
   await page.locator('button.citation').first().waitFor();
   assert.equal(await page.locator('.draft-label:visible').count(), 0);
   assert.deepEqual(await page.locator('button.citation').allTextContents(), ['[1]', '[1]']);
+  await workbench.answer(page, base);
   for (let n = 1; n <= 2; n++) {
     const expected = n === 1 ? 'training' : 'evaluation';
     const claim = n === 1 ? '第一条' : '第二条';
@@ -176,6 +181,8 @@ async function main() {
       await inspectCitations(page, requests);
       await inspectRestoredSession(page, requests);
       await inspectProfileShortcut(page);
+      await workbench.navigationAndDrafts(page, base, requests);
+      await workbench.storageFailure(browser, base);
     }
     assert.deepEqual(errors, []);
   } finally {

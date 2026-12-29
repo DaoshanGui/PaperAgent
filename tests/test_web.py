@@ -20,7 +20,7 @@ from tests.support import (
 )
 from tests.support import wait_web_job as wait_job
 from web.app import create_app
-from web.presentation import answer_html, readable_trace
+from web.presentation import answer_html, readable_trace, streaming_answer_html
 from web.store import Store
 
 
@@ -413,3 +413,75 @@ def test_fresh_workspace_with_only_shipped_metadata_then_a_live_download(setup, 
         papers = client.get("/api/papers").json()
         assert len(papers) == 2 and all(p["indexed"] and p["has_text"] for p in papers)
         assert all("text" not in p for p in papers)
+
+
+def test_workspace_storage_namespace_survives_restart_and_separates_data_dirs(setup):
+    config, root = setup
+    with TestClient(create_app(*setup), headers=HEADERS) as web:
+        key = web.get("/api/status").json()["workspace_id"]
+        assert len(key) == 32 and str(root) not in key
+    with TestClient(create_app(*setup), headers=HEADERS) as web:
+        assert web.get("/api/status").json()["workspace_id"] == key
+    with TestClient(create_app(config, root.parent / "other"), headers=HEADERS) as web:
+        assert web.get("/api/status").json()["workspace_id"] != key
+
+
+def test_recent_notes_are_bounded_and_resolve_current_excerpt(client):
+    assert client.get("/api/notes/recent").json() == []
+    pid = upload(client, "notes.txt", "📖摘录".encode())["result"]["paper_id"]
+    path = f"/api/papers/{pid}/notes"
+    anchor = {"page": 1, "start": 1, "quote": "摘录"}
+    ids = []
+    for text in ["older", "", "标" * 200, "new"]:
+        response = client.post(path, json={"anchors": [anchor], "comment": text})
+        assert response.status_code == 201
+        ids.append(response.json()["id"])
+    assert client.get("/api/notes/recent").json() == [
+        {"id": nid, "paper_id": pid, "page": 1, "text": text}
+        for nid, text in zip(ids[:0:-1], ["new", "标" * 120, "摘录"], strict=True)
+    ]
+    assert client.patch(f"{path}/{ids[-1]}", json={"claim": "更新后的结论"}).is_success
+    assert client.get("/api/notes/recent").json()[0]["text"] == "更新后的结论"
+    assert client.delete(f"{path}/{ids[-1]}").is_success
+    assert client.get("/api/notes/recent").json()[0]["id"] == ids[-2]
+
+
+def test_preview_keeps_reader_text_and_checks_original_version(client):
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((30, 70), "Repeated evidence.")
+        page.insert_text((310, 70), "Repeated evidence.")
+        pid = upload(client, "sample.pdf", pdf.tobytes())["result"]["paper_id"]
+    path = f"/api/papers/{pid}/reader"
+    version = client.get(path + "/manifest").json()["document_version"]
+    url = path + "/preview/1?start=0&end=8&version="
+    assert client.get(url + "wrong").status_code == 409
+    page = client.get(path + "/pages/1", params={"version": version}).json()
+    assert page["characters"]
+    assert client.get(url + version).json() == {"text": page["text"][:8], "truncated": False}
+
+
+def test_preview_slices_unicode_and_bounds_text_documents(client):
+    text = "📖" + "片段" * 2000
+    pid = upload(client, "notes.txt", text.encode())["result"]["paper_id"]
+    path = f"/api/papers/{pid}/reader"
+    version = client.get(path + "/manifest").json()["document_version"]
+    url = path + "/preview/1"
+    for start, end in [(-1, 0), (1, 1), (20, 10), (0, len(text) + 1)]:
+        rejected = client.get(url, params={"version": version, "start": start, "end": end})
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"] == "引用位置超出原文范围。"
+    result = client.get(url, params={"version": version, "start": 1, "end": len(text)})
+    assert result.status_code == 200
+    assert result.json() == {"text": text[1:241], "truncated": True}
+
+
+def test_final_code_highlighting_keeps_citations_and_html_inert():
+    code = '```python\nif valid:\n    print("<script>[1]</script>")\n```'
+    html = answer_html(code + "\n\n证据 [1]", [{"number": 1}])
+    assert 'class="syntax-k"' in html
+    assert html.count("data-reference") == 1
+    assert "<script>" not in html and "&lt;script&gt;" in html
+    assert "syntax-" not in streaming_answer_html(code)
+    assert "syntax-" not in answer_html(code.replace("python", "unrecognized"), [])
+    assert "syntax-" not in answer_html(code.replace("valid", "a" * 16001), [])

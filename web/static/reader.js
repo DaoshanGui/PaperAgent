@@ -1,25 +1,35 @@
 import {notebook, selectionAnchors, endOf} from './notes.js';
 import {readingHints} from './profile.js';
 import {pdfViewport} from './viewport.js';
+import {rememberRead} from './home.js';
 import {state} from './state.js';
 import {$, el, api, action, notify} from './ui.js';
 
-export function createReader({setView}) {
+export function createReader({setView, insert, changed: layoutChanged, closed}) {
   let readerPaper = null;
+  let deferred = false;
   let selectedPassage = '';
   let readerRequest = 0;
   let readerPages = [], selectedAnchors = [];
   let textOffsets = new WeakMap();
+  const locationOf = a => ({page: a.page, start: a.start, end: endOf(a)});
   const notes = notebook({el, api, action, refresh: (paper, anchors = []) =>
-    openPaper(paper, [], anchors.map(a => ({page: a.page, start: a.start, end: endOf(a)})))});
+    openPaper(paper, {deferHints: deferred, locations: anchors.map(locationOf)})});
   const hints = readingHints({el, api, locate: action((paper, link) =>
-    openPaper(paper, [], [{page: link.page, start: link.start, end: endOf(link)}]))});
-  let viewport, requests;
+    openPaper(paper, {locations: [locationOf(link)]}))});
+  let viewport, requests, returnFocus, versionRead;
+  function savePosition() {
+    if (versionRead) rememberRead(readerPaper.id, versionRead, viewport?.current() || 1);
+  }
+  window.addEventListener('pagehide', savePosition);
   function release() {
+    savePosition();
+    versionRead = null;
     viewport?.close();
     viewport = null;
     requests?.abort();
     hints.close();
+    $('start-hints').hidden = true;
     readerPages = [];
     selectedAnchors = [];
     textOffsets = new WeakMap();
@@ -28,7 +38,7 @@ export function createReader({setView}) {
     const paper = state.papers.find(p => p.id === ref.paper_id) || ref;
     const owner = {...paper, id: ref.paper_id};
     const source = jobId ? {job_id: jobId, citation_id: instance.id} : null;
-    await openPaper(owner, [], instance?.locations || [], instance, source);
+    await openPaper(owner, {locations: instance?.locations || [], instance, source});
   }
   function externalLink(href, text) {
     const link = el('a', '', text);
@@ -37,12 +47,14 @@ export function createReader({setView}) {
     link.rel = 'noopener noreferrer';
     return link;
   }
-  async function openPaper(paper, pages = [], locations = [], instance = null, source = null) {
+  async function openPaper(paper, {locations = [], instance, source, resume, noteId, deferHints = false} = {}) {
+    if ($('reader').hidden) returnFocus = document.activeElement;
     const request = ++readerRequest;
     release();
     requests = new AbortController();
     const signal = requests.signal;
     readerPaper = paper;
+    deferred = deferHints;
     notes.reset(paper);
     $('annotate').disabled = true;
     selectedPassage = '';
@@ -52,6 +64,8 @@ export function createReader({setView}) {
     $('reader-footer').replaceChildren();
     $('reader').hidden = false;
     document.body.classList.add('reading');
+    layoutChanged();
+    if ($('workspace').inert) $('close-reader').focus();
     $('reader-hint').textContent = locations.length ? '已高亮引用依据，点击页码定位。' : '选中原文可以提问或添加笔记。';
     if (paper.source) $('reader-footer').append(externalLink(paper.source, '论文来源 ↗'));
     if (!paper.has_original) {
@@ -71,9 +85,18 @@ export function createReader({setView}) {
     for (const note of items) {
       note.stale = note.document_version && note.document_version !== documentData.document_version;
     }
-    notes.display(items);
+    notes.display(items, noteId);
+    if (noteId) {
+      const note = items.find(n => n.id === noteId);
+      if (note && !note.stale) {
+        locations = note.anchors.map(locationOf);
+        $('reader-hint').textContent = '已高亮这条笔记的原文。';
+      } else {
+        $('reader-hint').textContent = note ? '原文版本已变化，已保留笔记。' : '未找到这条笔记。';
+      }
+    }
     const saved = items.filter(note => !note.stale).flatMap(note =>
-      note.anchors.map(a => ({page: a.page, start: a.start, end: endOf(a)})));
+      note.anchors.map(locationOf));
     const changed = instance?.document_version && instance.document_version !== documentData.document_version;
     if (changed) {
       locations = [];
@@ -139,7 +162,12 @@ export function createReader({setView}) {
     }
     const content = $('reader-content');
     content.scrollTop = 0;
-    const targets = [...new Set(locations.map(l => l.page).concat(pages))];
+    const targets = [...new Set(locations.map(l => l.page))];
+    if (resume && resume.version !== documentData.document_version) {
+      $('reader-hint').textContent = '原文版本已变化，已从首页打开。';
+    } else if (resume && resume.page <= documentData.page_count) {
+      targets.push(resume.page);
+    }
     if (isPdf) {
       viewport = pdfViewport(content, documentData.pages, load, render);
       await viewport.jump(targets[0] || 1);
@@ -151,12 +179,18 @@ export function createReader({setView}) {
       content.querySelector('mark')?.scrollIntoView({block: 'center'});
     }
     if (signal.aborted) return;
+    versionRead = documentData.document_version;
+    savePosition();
     for (const page of targets) {
       const button = el('button', 'secondary', `第 ${page} 页`);
       button.onclick = action(() => viewport ? viewport.jump(page) : content.querySelector('mark')?.scrollIntoView());
       $('reader-footer').append(button);
     }
-    hints.open(paper, profile);
+    if (deferred) {
+      $('start-hints').hidden = !(profile.reading_hints && profile.reading_available && profile.fields.question);
+    } else {
+      hints.open(paper, profile);
+    }
     if (source) {
       // A single citation can have anchors on pages outside the viewport.
       const quoted = await Promise.all(targets.map(n => viewport?.page(n) || readerPages[0] || load(n)))
@@ -168,17 +202,24 @@ export function createReader({setView}) {
       if (anchors.length === locations.length && anchors.length) notes.edit(anchors, instance.claim, null, source);
     }
   }
+  function expand(value) {
+    $('reader').classList.toggle('expanded', value);
+    $('expand-reader').setAttribute('aria-pressed', String(value));
+    $('expand-reader').textContent = value ? '退出放大' : '放大阅读';
+    layoutChanged();
+  }
   $('close-reader').onclick = () => {
     readerRequest++;
     release();
     $('reader').hidden = true;
     document.body.classList.remove('reading');
     $('reader-content').replaceChildren();
+    expand(false);
+    closed();
+    if (returnFocus?.isConnected) returnFocus.focus({preventScroll: true});
+    else $('toggle-sidebar').focus({preventScroll: true});
   };
-  $('expand-reader').onclick = () => {
-    const expanded = $('reader').classList.toggle('expanded');
-    $('expand-reader').textContent = expanded ? '返回侧栏' : '放大阅读';
-  };
+  $('expand-reader').onclick = () => expand(!$('reader').classList.contains('expanded'));
   document.addEventListener('selectionchange', () => {
     const selection = window.getSelection();
     if (!selection.rangeCount || !$('reader-content').contains(selection.anchorNode) || !$('reader-content').contains(selection.focusNode)) return;
@@ -187,15 +228,32 @@ export function createReader({setView}) {
     $('annotate').disabled = !selectedAnchors.length;
     $('ask-selection').disabled = !selectedPassage;
   });
+  $('start-hints').onclick = action(async () => {
+    const request = readerRequest;
+    const profile = await api('/api/profile');
+    if (request !== readerRequest) return;
+    deferred = false;
+    $('start-hints').hidden = true;
+    hints.open(readerPaper, profile);
+  });
   $('annotate').onmousedown = event => event.preventDefault();
   $('annotate').onclick = () => notes.edit(selectedAnchors);
+  $('ask-selection').onmousedown = event => event.preventDefault();
   $('ask-selection').onclick = () => {
     if (!selectedPassage || !readerPaper) return;
-    if (selectedPassage.length > 9000) { notify('选中的内容过长，请缩小到需要讨论的段落。'); return; }
+    if ($('question').disabled) {
+      $('reader-hint').textContent = '请等待当前问题处理完成，或在新会话中提问。';
+      return;
+    }
+    if (selectedPassage.length > 9000) {
+      $('reader-hint').textContent = '选中的内容过长，请缩小到需要讨论的段落。';
+      return;
+    }
+    const question = `关于论文《${readerPaper.title}》的以下原文：\n“${selectedPassage}”\n\n请解释这段话。`;
+    expand(false);
     setView('chat');
-    $('reader').classList.remove('expanded');
-    $('expand-reader').textContent = '放大阅读';
-    $('question').value = `关于论文《${readerPaper.title}》的以下原文：\n“${selectedPassage}”\n\n请解释这段话。`;
+    if (!insert(question)) return;
+    if (matchMedia('(max-width: 820px)').matches) $('close-reader').click();
     $('question').focus();
   };
   return {openPaper, openReference, hints};
