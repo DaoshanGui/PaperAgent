@@ -147,6 +147,9 @@ def readable_trace(trace):
             intent = {"new_search": "独立问题", "follow_up": "承接上文的追问",
                       "clarification": "需要补充信息", "out_of_scope": "超出问答范围"}.get(data.get("intent"))
             fields = [("问题类型", intent), ("理解后的问题", data.get("standalone_query")), ("英文检索词", data.get("sparse_query_en"))]
+            targets = data.get("comparison_targets")
+            if isinstance(targets, list) and len(targets) > 1:
+                fields.append(("对比目标", f"{len(targets)} 项"))
             if data.get("request_type") == "paper_discovery":
                 origin = data.get("effective_source", "local")
                 summary = {"web": "请求从网上查找文献。", "both": "请求同时查找网上和本地文献。"}.get(origin, "查找论文库中的相关文章。")

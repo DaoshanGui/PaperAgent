@@ -1,5 +1,7 @@
 import {$, el, api, action} from './ui.js';
 import {icon} from './icons.js';
+import {compareButton} from './research.js';
+import {paperScope} from './state.js';
 import {copyActions} from './copy.js';
 
 let current, timer;
@@ -70,7 +72,9 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') dismiss(); }
 
 function bibliography(turn, openReference, entries) {
   const references = el('div', 'references');
-  references.append(el('h3', '', '参考文献 · ' + turn.result.references.length));
+  const heading = el('div', 'references-heading');
+  heading.append(el('h3', '', '参考文献 · ' + turn.result.references.length), compareButton(turn, openReference));
+  references.append(heading);
   for (const ref of turn.result.references) {
     const card = el('div', 'reference-card');
     const button = el('button', 'reference', `[${ref.number}]  ${ref.title}`);
@@ -109,5 +113,8 @@ export function renderAnswer(turn, openReference) {
   }
   fragment.append(answer, copyActions(answer, result.references, result.citations));
   if (result.references.length) fragment.append(bibliography(turn, openReference, entries));
+  else if (paperScope()?.length || result.trace?.stages?.some(s => s.details?.some(d => d.label === '尚缺证据' || d.label === '对比目标'))) {
+    fragment.append(compareButton(turn, openReference));
+  }
   return fragment;
 }

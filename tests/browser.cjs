@@ -8,6 +8,7 @@ const workbench = require('./workbench.cjs');
 const library = require('./library.cjs');
 const notesCenter = require('./notes.cjs');
 const knowledge = require('./knowledge.cjs');
+const research = require('./research.cjs');
 const sessionDetail = /^\/api\/sessions\/[^/?]+$/;
 
 async function inspectReader(page, requests) {
@@ -189,6 +190,7 @@ async function main() {
       await library(page, base, ask, releaseGrounding);
       await notesCenter(page, base, requests);
       await knowledge(page, base, requests);
+      await research(page, base, requests);
     }
     assert.deepEqual(errors, []);
   } finally {

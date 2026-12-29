@@ -31,7 +31,7 @@ python3 start.py
 
 > AgentBench 采用了什么推理策略？WebArena 如何保证实验环境可复现？
 
-PaperAgent 会分别查找每篇论文的证据。点击具体结论旁的引用，可以查看对应原句和跨段的高亮片段。
+PaperAgent 会分别查找每篇论文的证据。点击具体结论旁的引用，可以查看对应原句和跨段的高亮片段。点“证据对照与导出”可逐篇核对结论和出处，下载 Markdown、CSV 或 BibTeX。
 
 ## 更多说明
 

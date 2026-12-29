@@ -1,5 +1,5 @@
 // Offsets refer to Unicode code points on a page of the original document.
-import {$, el, action, api, request} from './ui.js';
+import {$, el, action, api, download} from './ui.js';
 import {labelNote, setupColors, loadTopics} from './note-labels.js';
 
 const length = text => Array.from(text).length;
@@ -32,15 +32,8 @@ const fields = note => ({
 });
 
 export async function downloadNotes(filters, format, expectedCount, ids, title = 'PaperAgent') {
-  const response = await request('/api/notes/export', {
-    method: 'POST', body: JSON.stringify({filters, format, expected_count: expectedCount, note_ids: ids})
-  });
-  const url = URL.createObjectURL(await response.blob());
-  const link = el('a');
-  link.href = url;
-  link.download = title + '-笔记.' + (format === 'json' ? 'json' : 'md');
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return download('/api/notes/export', {filters, format, expected_count: expectedCount, note_ids: ids},
+    title + '-笔记.' + (format === 'json' ? 'json' : 'md'));
 }
 
 // One dialog and one save path for the reader and the workspace notebook.

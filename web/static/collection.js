@@ -1,4 +1,4 @@
-import {$, el, action} from './ui.js';
+import {$, el, action, download} from './ui.js';
 import {state, searchable} from './state.js';
 import {icon} from './icons.js';
 import {createEditor, createFilters, chip} from './organization.js';
@@ -16,6 +16,9 @@ export function createCollection({openPaper, ask, saved}) {
   const filters = createFilters(render);
   const editor = createEditor(saved);
   let eligible = [], starting = false;
+
+  const exportPapers = ids => download('/api/papers/bibtex', {paper_ids: ids}, 'PaperAgent-references.bib');
+  $('export-papers').onclick = action(() => exportPapers([...selected]));
 
   function updateSelection() {
     const count = eligible.filter(p => selected.has(p.id)).length;
@@ -85,7 +88,10 @@ export function createCollection({openPaper, ask, saved}) {
     edit.onclick = () => editor.edit(paper);
     const open = el('button', 'secondary open-paper', paper.has_original ? '阅读原文 ↗' : '查看来源 ↗');
     open.onclick = action(() => openPaper(paper));
-    buttons.append(edit, open);
+    const bib = el('button', 'paper-bibtex', 'BibTeX');
+    bib.title = '导出《' + paper.title + '》的 BibTeX';
+    bib.onclick = action(() => exportPapers([paper.id]));
+    buttons.append(edit, bib, open);
     item.append(check, content, star, buttons);
     return item;
   }

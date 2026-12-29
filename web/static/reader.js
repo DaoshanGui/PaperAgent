@@ -38,11 +38,11 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
     selectedAnchors = [];
     textOffsets = new WeakMap();
   }
-  async function openReference(ref, instance = null, jobId = null) {
+  async function openReference(ref, instance = null, jobId = null, {deferHints = false} = {}) {
     const paper = state.papers.find(p => p.id === ref.paper_id) || ref;
     const owner = {...paper, id: ref.paper_id};
     const source = jobId ? {job_id: jobId, citation_id: instance.id} : null;
-    await openPaper(owner, {locations: instance?.locations || [], instance, source});
+    await openPaper(owner, {locations: instance?.locations || [], instance, source, deferHints});
   }
   function externalLink(href, text) {
     const link = el('a', '', text);

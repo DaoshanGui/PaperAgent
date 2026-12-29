@@ -25,6 +25,15 @@ async function api(path, options) {
   const response = await request(path, options);
   return response.json();
 }
+export async function download(path, payload, filename, signal) {
+  const response = await request(path, {method: 'POST', body: JSON.stringify(payload), signal});
+  const url = URL.createObjectURL(await response.blob());
+  const link = el('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 function action(fn) {
   return async (...args) => {
     try { return await fn(...args); }

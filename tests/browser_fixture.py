@@ -45,6 +45,13 @@ def prepare(root, patch, *, planned=False):
     release = threading.Event()
     calls = []
 
+    @app.post("/_fixture/comparison")
+    def comparison():
+        from tests.test_research import example
+
+        job, _, _ = example(ws, scope=None)
+        return {"job": job}
+
     @app.get("/_fixture/usage")
     def usage():
         return list(calls)

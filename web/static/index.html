@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/assets/library.css">
   <link rel="stylesheet" href="/assets/notes.css">
   <link rel="stylesheet" href="/assets/knowledge.css">
+  <link rel="stylesheet" href="/assets/research.css">
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -118,6 +119,7 @@
         <div id="selection-bar" hidden>
           <details id="selection-detail"><summary id="selection-count"></summary><ol id="selected-papers"></ol></details>
           <button id="clear-selection" class="text-link">清空</button>
+          <button id="export-papers" class="secondary" data-icon="download">BibTeX</button>
           <button id="ask-papers" class="primary" data-icon="arrow">在所选论文中提问</button>
         </div>
       </div>
@@ -213,6 +215,21 @@
     <div id="reader-content"></div>
     <footer id="reader-footer"></footer>
   </aside>
+  <dialog id="evidence-dialog" aria-labelledby="evidence-heading">
+    <header>
+      <div><h2 id="evidence-heading">证据对照</h2><span id="evidence-count"></span></div>
+      <button class="icon-button" id="close-evidence" aria-label="关闭证据对照" data-icon="close" autofocus></button>
+    </header>
+    <div id="evidence-body" tabindex="0"></div>
+    <footer>
+      <span id="evidence-status" role="status"></span>
+      <div id="evidence-exports" role="group" aria-label="导出">
+        <button class="secondary" data-format="bibtex" title="仅导出回答引用的论文">BibTeX</button>
+        <button class="secondary" data-format="csv" title="导出证据表格">CSV</button>
+        <button class="primary" data-format="markdown" data-icon="download">Markdown</button>
+      </div>
+    </footer>
+  </dialog>
   <dialog id="finder" aria-label="搜索论文、会话和笔记">
     <div><span data-icon="search"></span><input id="finder-query" type="search" aria-label="搜索原文、历史问答和笔记" placeholder="搜索原文、历史问答和笔记…" maxlength="300" autocomplete="off">
       <button class="icon-button" id="close-finder" aria-label="关闭搜索" data-icon="close"></button></div>

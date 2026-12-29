@@ -64,6 +64,12 @@ module.exports = async function library(page, base, ask, releaseGrounding) {
     }));
     assert(layout.content <= layout.width, 'library ' + width + ' ' + JSON.stringify(layout));
   }
+  const download = page.waitForEvent('download');
+  await page.click('#export-papers');
+  const file = await download;
+  const batch = await require('node:fs/promises').readFile(await file.path(), 'utf8');
+  assert.equal((batch.match(/@misc/g) || []).length, 2);
+  assert(batch.includes('{{sample}}') && batch.includes('{{Long report}}'));
   await page.click('#ask-papers');
   await page.locator('#scope-summary').filter({hasText: '2 篇'}).waitFor();
   assert(await page.isDisabled('#online-enabled'));
@@ -76,6 +82,8 @@ module.exports = async function library(page, base, ask, releaseGrounding) {
   assert.equal(await question.inputValue(), '');
   await page.reload();
   await page.locator('#scope-summary').filter({hasText: 'sample'}).waitFor();
+  // The saved scope appears before the asynchronous turn history has restored the home view.
+  await question.waitFor();
   assert.equal(await page.locator('#recent-papers .activity-item').count(), 1);
   assert(!(await page.innerText('#chat-view')).includes('Long report'));
   await page.click('#scope-summary');

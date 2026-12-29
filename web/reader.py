@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
 
@@ -33,6 +34,17 @@ def _version(path: Path, expected: str | None = None) -> str:
     return version
 
 
+def read_page(
+    documents: DocumentStore, paper_id: str, number: int, version: str, *, layout: bool
+) -> dict[str, Any]:
+    row = documents.reader_source(paper_id)
+    path = Path(row["original"])
+    _version(path, version)
+    data = DocumentProcessor.pages(row, layout=layout, page_number=number)[0]
+    _version(path, version)
+    return data
+
+
 def reader_router(documents: DocumentStore) -> APIRouter:
     router = APIRouter(prefix="/api/papers/{paper_id}")
 
@@ -53,14 +65,6 @@ def reader_router(documents: DocumentStore) -> APIRouter:
                     )
         _version(path, version)
         return {"document_version": version, "page_count": len(pages), "pages": pages}
-
-    def read_page(paper_id: str, number: int, version: str, *, layout: bool):
-        row = documents.reader_source(paper_id)
-        path = Path(row["original"])
-        _version(path, version)
-        data = DocumentProcessor.pages(row, layout=layout, page_number=number)[0]
-        _version(path, version)
-        return data
 
     @router.post("/reader/find")
     def find(paper_id: str, query: FindText):
@@ -89,12 +93,12 @@ def reader_router(documents: DocumentStore) -> APIRouter:
 
     @router.get("/reader/pages/{number}")
     def page(paper_id: str, number: int, version: str):
-        return read_page(paper_id, number, version, layout=True)
+        return read_page(documents, paper_id, number, version, layout=True)
 
     @router.get("/reader/preview/{number}")
     def preview(paper_id: str, number: int, version: str, start: int, end: int):
         # Offsets count Unicode code points. A single text page can be an entire book.
-        text = read_page(paper_id, number, version, layout=False)["text"]
+        text = read_page(documents, paper_id, number, version, layout=False)["text"]
         if not 0 <= start < end <= len(text):
             raise HTTPException(422, "引用位置超出原文范围。")
         return {"text": text[start:min(end, start + 240)], "truncated": end - start > 240}

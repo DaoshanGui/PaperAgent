@@ -15,6 +15,10 @@ from web.library import Library
 from web.presentation import public_url
 
 
+def claim_text(text: str) -> str:
+    return re.sub(r"[ \t]+(?=[。！？.,;!?])", "", CITATION_PATTERN.sub("", text)).strip()
+
+
 def public_citations(
     result: PipelineResult, library: Library
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -80,13 +84,12 @@ def public_citations(
                 locations = refine(citation, ref["paper_id"]) or locations
             except (KeyError, OSError, IndexError, ValueError):
                 locations = []
-        text = re.sub(r"[ \t]+(?=[。！？.,;!?])", "", CITATION_PATTERN.sub("", citation.claim.text))
         instances.append(
             {
                 "id": citation.id,
                 "number": citation.number,
                 "paper_id": ref["paper_id"],
-                "claim": text.strip(),
+                "claim": claim_text(citation.claim.text),
                 "claim_id": citation.claim.id,
                 "precision": "span" if locations else "paper",
                 "document_version": version if locations else "",
