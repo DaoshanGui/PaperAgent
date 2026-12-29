@@ -3,7 +3,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated
@@ -41,6 +41,7 @@ from web.reader import reader_router
 from web.research import research_router
 from web.matrix import matrix_router
 from web.usage_center import Usage, usage_router
+from web.backup import Backups, backup_router
 from web.projects import project_router
 from web.catalog import catalog_router
 from web.search import search_router
@@ -106,7 +107,10 @@ class Workspace:
             )
         self.workspace_id = self.store.setting("workspace_id")
         self.usage = Usage(self.store, config.get("model") or "未配置")
-        self.library = Library(self.store, self.root, RetrievalConfig.from_mapping(config))
+        retrieval = RetrievalConfig.from_mapping(config)
+        if self.store.setting("detached") == "yes":
+            retrieval = replace(retrieval, corpus_dir=self.root / "local-corpus")
+        self.library = Library(self.store, self.root, retrieval)
         self.library.bootstrap()
         self.pipeline_factory = pipeline_factory or ResearchPipeline.build
         self.index_builder = index_builder or self.library.rebuild
@@ -293,14 +297,21 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         config, data_dir, pipeline_factory=pipeline_factory, index_builder=index_builder
     )
 
+    backups = Backups(workspace)
+
     @asynccontextmanager
     async def lifespan(app):
-        yield
-        workspace.executor.shutdown(wait=True)
-        workspace.scheduler.background.shutdown(wait=True)
+        backups.start()
+        try:
+            yield
+        finally:
+            backups.close()
+            workspace.executor.shutdown(wait=True)
+            workspace.scheduler.background.shutdown(wait=True)
 
     app = FastAPI(title="PaperAgent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.workspace = workspace
+    app.include_router(backup_router(backups))
     app.include_router(matrix_router(workspace.library))
     app.include_router(usage_router(workspace.usage))
     app.include_router(project_router(workspace.library))

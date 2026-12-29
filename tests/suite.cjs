@@ -121,6 +121,17 @@ async function main() {
     await click('#usage-center .primary');
     await at('#usage-center').waitFor({state:'hidden'});
     console.log('usage ok');
+    await click('#show-backups');
+    const backups=at('#backups');
+    await backups.getByRole('button',{name:'检查完整性'}).click();
+    await backups.getByText(/检查通过/).waitFor();
+    await backups.getByRole('button',{name:'立即备份'}).click();
+    await backups.getByText(/手动 ·/).first().waitFor();
+    page.once('dialog',d=>d.accept());
+    await backups.getByRole('button',{name:'恢复到新目录'}).first().click();
+    await backups.getByText(/新工作区位于/).waitFor();
+    await backups.getByRole('button',{name:'关闭'}).click();
+    console.log('backups ok');
     assert.deepEqual(await get('/_fixture/usage'), []);
     assert.deepEqual(errors,[]);
   } catch (error) {

@@ -1,3 +1,4 @@
+import {backupCenter} from './backup.js';
 import {usageCenter} from './usage-center.js';
 import {projects} from './projects.js';
 import {$, el, notify, api, action} from './ui.js';
@@ -36,6 +37,7 @@ const nav = navigation({selectSession: chat.selectSession, openPaper: previewPap
 
 projects({chat, openPaper:previewPaper, dismiss:nav.dismiss});
 usageCenter(nav.dismiss);
+backupCenter(nav.dismiss);
 
 function setView(view) {
   state.activeView = view;

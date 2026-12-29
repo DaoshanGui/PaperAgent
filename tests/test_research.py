@@ -112,6 +112,9 @@ def example(ws, *, scope=SCOPE):
         "usage": None,
     }
     trace = {
+        "turn_index": 1,
+        "user_message": QUESTION,
+        "status": "completed",
         "plan": {
             "tasks": [
                 {
@@ -125,6 +128,8 @@ def example(ws, *, scope=SCOPE):
         "stages": [
             {
                 "stage": "Generate",
+                "input": {},
+                "duration_ms": 1,
                 "status": "ok",
                 "output": {
                     "answer": answer,
