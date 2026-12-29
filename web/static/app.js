@@ -14,9 +14,9 @@ for (const node of document.querySelectorAll('[data-icon]')) node.prepend(icon(n
 
 let profileRequest = 0;
 const editor = profileEditor({api, el, action, changed: profileChanged});
-const noteActions = createNoteActions((paper, removedId) => {
+const noteActions = createNoteActions((paper, change) => {
   chat.home.refresh();
-  return Promise.all([refreshNotes(paper), center.changed(removedId)]);
+  return Promise.all([refreshNotes(paper), center.changed(change)]);
 });
 const {openPaper, openReference, hints, refreshNotes} = createReader({
   noteActions, setView, insert: text => chat.insert(text),

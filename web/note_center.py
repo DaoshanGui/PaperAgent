@@ -2,7 +2,6 @@
 
 import json
 import sqlite3
-import unicodedata
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -10,7 +9,9 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from web.note_export import export_document
+from web.note_labels import Color, Topic, TopicChange, assign_topic, topics
 from web.presentation import public_url
+from web.search_text import fold
 from web.store import Store
 
 
@@ -22,6 +23,8 @@ class NoteFilters(BaseModel):
     category: str | None = None  # An empty category selects uncategorized papers.
     tag: str | None = Field(default=None, min_length=1)
     favorite: bool = False
+    topic: Topic | None = None
+    color: Color | None = None
     source: Literal["all", "citation", "highlight"] = "all"
     annotated: bool | None = None
     sort: Literal["newest", "oldest", "paper"] = "newest"
@@ -46,10 +49,6 @@ class NoteExport(BaseModel):
         if not ids or len(set(ids)) != len(ids):
             raise ValueError("Select one or more distinct notes")
         return ids
-
-
-def _fold(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).casefold()
 
 
 def _papers(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
@@ -80,8 +79,8 @@ def _papers(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
 def _paper_matches(paper: dict[str, Any], query: NoteFilters) -> bool:
     return (
         (not query.favorite or paper["favorite"])
-        and (query.category is None or _fold(query.category) == _fold(paper["category"]))
-        and (query.tag is None or _fold(query.tag) in {_fold(tag) for tag in paper["tags"]})
+        and (query.category is None or fold(query.category) == fold(paper["category"]))
+        and (query.tag is None or fold(query.tag) in {fold(tag) for tag in paper["tags"]})
     )
 
 
@@ -98,6 +97,12 @@ class NoteQuery:
             allowed = {pid for pid, p in self.papers.items() if _paper_matches(p, filters)}
             db.create_function("paper_selected", 1, allowed.__contains__)
             conditions.append("paper_selected(n.paper_id)")
+        if filters.topic is not None:
+            conditions.append("coalesce(l.topic,'')=?")
+            self.args.append(filters.topic)
+        if filters.color is not None:
+            conditions.append("coalesce(l.color,'green')=?")
+            self.args.append(filters.color)
         if filters.source != "all":
             conditions.append(
                 "s.note_id IS NOT NULL" if filters.source == "citation" else "s.note_id IS NULL"
@@ -108,23 +113,29 @@ class NoteQuery:
             conditions.append("n.id IN (SELECT value FROM json_each(?))")
             self.args.append(json.dumps(ids))
 
-        terms = _fold(filters.q).split()
+        terms = fold(filters.q).split()
         if terms or filters.sort == "paper":
-            titles = {pid: _fold(p["title"]) for pid, p in self.papers.items()}
+            titles = {pid: fold(p["title"]) for pid, p in self.papers.items()}
 
         if terms:
 
-            def matches(pid: str, claim: str, comment: str, anchors: str) -> bool:
+            def matches(
+                pid: str, claim: str, comment: str, anchors: str, topic: str | None
+            ) -> bool:
                 # Match literal text, including punctuation, across all pages of a note.
-                fields = [titles[pid], _fold(claim), _fold(comment)]
-                fields.extend(_fold(a["quote"]) for a in json.loads(anchors))
+                fields = [titles[pid], fold(topic or ""), fold(claim), fold(comment)]
+                fields.extend(fold(a["quote"]) for a in json.loads(anchors))
                 text = "\n".join(fields)
                 return all(term in text for term in terms)
 
-            db.create_function("matches_note", 4, matches)
-            conditions.append("matches_note(n.paper_id,n.claim,n.comment,n.anchors)")
+            db.create_function("matches_note", 5, matches)
+            conditions.append("matches_note(n.paper_id,n.claim,n.comment,n.anchors,l.topic)")
 
-        self.source = "FROM paper_notes n LEFT JOIN note_sources s ON s.note_id=n.id"
+        self.tables = (
+            "FROM paper_notes n LEFT JOIN note_sources s ON s.note_id=n.id "
+            "LEFT JOIN note_labels l ON l.note_id=n.id"
+        )
+        self.source = self.tables
         if conditions:
             self.source += " WHERE " + " AND ".join(conditions)
         self.order = "n.rowid DESC" if filters.sort == "newest" else "n.rowid ASC"
@@ -135,23 +146,55 @@ class NoteQuery:
                 "json_extract(n.anchors,'$[0].start'), n.rowid"
             )
 
-    def count(self) -> int:
-        return int(self.db.execute("SELECT count(*) " + self.source, self.args).fetchone()[0])
+    def page(self, query: NotePage) -> dict[str, Any]:
+        size = query.page_size
+        keys: list[int] | None = None
+        if query.q.strip():
+            # Match text once, retaining only the requested page (or last page
+            # if deletions moved it). Fetch full excerpts for those keys below.
+            rows = self.db.execute(
+                "SELECT n.rowid " + self.source + " ORDER BY " + self.order, self.args
+            )
+            total = 0
+            keys = []
+            while batch := rows.fetchmany(size):
+                if total < query.page * size:
+                    keys = [row[0] for row in batch]
+                total += len(batch)
+        else:
+            total = self.db.execute("SELECT count(*) " + self.source, self.args).fetchone()[0]
+        pages = max(1, (total + size - 1) // size)
+        page = min(query.page, pages)
+        return {
+            "items": self.items(size, (page - 1) * size, keys=keys),
+            "total": total,
+            "page": page,
+            "pages": pages,
+            "papers": list(self.papers.values()),
+        }
 
-    def items(self, limit: int = -1, offset: int = 0) -> list[dict[str, Any]]:
+    def items(
+        self, limit: int = -1, offset: int = 0, *, keys: list[int] | None = None
+    ) -> list[dict[str, Any]]:
+        source, args = self.source, self.args
+        if keys is not None:
+            source = self.tables + " WHERE n.rowid IN (SELECT value FROM json_each(?))"
+            args, offset = [json.dumps(keys)], 0
         rows = self.db.execute(
-            "SELECT n.id,n.paper_id,n.claim,n.comment,n.anchors,s.note_id IS NOT NULL AS cited "
-            + self.source
+            "SELECT n.id,n.paper_id,n.claim,n.comment,n.anchors,l.topic,l.color,s.note_id IS NOT NULL AS cited "
+            + source
             + " ORDER BY "
             + self.order
             + " LIMIT ? OFFSET ?",
-            [*self.args, limit, offset],
+            [*args, limit, offset],
         )
         return [
             {
                 "id": row["id"],
                 "paper_id": row["paper_id"],
                 "source": "citation" if row["cited"] else "highlight",
+                "topic": row["topic"] or "",
+                "color": row["color"] or "green",
                 "anchors": json.loads(row["anchors"]),
                 "claim": row["claim"],
                 "comment": row["comment"],
@@ -167,17 +210,18 @@ def note_center_router(store: Store) -> APIRouter:
     def list_notes(query: Annotated[NotePage, Query()]) -> dict[str, Any]:
         with store.connect() as db:
             db.execute("BEGIN")
-            notes = NoteQuery(db, query)
-            total = notes.count()
-            pages = max(1, (total + query.page_size - 1) // query.page_size)
-            page = min(query.page, pages)
-            return {
-                "items": notes.items(query.page_size, (page - 1) * query.page_size),
-                "total": total,
-                "page": page,
-                "pages": pages,
-                "papers": list(notes.papers.values()),
-            }
+            return NoteQuery(db, query).page(query)
+
+    @router.get("/topics")
+    def list_topics() -> list[dict[str, str | int]]:
+        with store.connect() as db:
+            return topics(db)
+
+    @router.post("/topic")
+    def update_topic(body: TopicChange) -> dict[str, int]:
+        with store.connect() as db:
+            assign_topic(db, body)
+        return {"updated": len(body.previous)}
 
     @router.post("/export")
     def download(body: NoteExport) -> Response:

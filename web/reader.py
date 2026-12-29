@@ -5,9 +5,17 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Response
 
+from pydantic import BaseModel, Field
+
 from corpus.pdf_text import PDF_LOCK
 from retrieval.provenance import document_version
 from web.documents import DocumentProcessor, DocumentStore
+from web.search_text import fold, page_matches
+
+
+class FindText(BaseModel):
+    q: str = Field(min_length=1, max_length=300)
+    version: str = Field(min_length=1, max_length=128)
 
 
 @lru_cache(maxsize=64)
@@ -53,6 +61,31 @@ def reader_router(documents: DocumentStore) -> APIRouter:
         data = DocumentProcessor.pages(row, layout=layout, page_number=number)[0]
         _version(path, version)
         return data
+
+    @router.post("/reader/find")
+    def find(paper_id: str, query: FindText):
+        terms = fold(query.q).split()
+        if not terms:
+            raise HTTPException(422, "请输入搜索内容。")
+        row = documents.reader_source(paper_id)
+        path = Path(row["original"])
+        _version(path, query.version)
+        pages = DocumentProcessor.pages(row)
+        _version(path, query.version)
+        matches = page_matches(pages, terms, 201)
+        partial = False
+        if not matches and len(terms) > 1:
+            # The finder accepts words in separate passages. Never report a partial
+            # match if a term is actually missing from this version of the paper.
+            remaining = set(terms)
+            for page in pages:
+                text = fold(page["text"])
+                remaining = {term for term in remaining if term not in text}
+                if not remaining:
+                    matches = page_matches(pages, terms[:1], 201)
+                    partial = True
+                    break
+        return {"locations": matches[:200], "more": len(matches) > 200, "first_term": partial}
 
     @router.get("/reader/pages/{number}")
     def page(paper_id: str, number: int, version: str):

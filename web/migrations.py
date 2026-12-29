@@ -10,7 +10,7 @@ from pipeline.session import compact_trace
 from web.session_store import persist, read_session
 from web.snapshots import encode
 
-VERSION = 3
+VERSION = 4
 
 INITIAL = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
@@ -95,6 +95,15 @@ CREATE TABLE paper_organization (
 """
 
 
+NOTE_LABELS = """
+CREATE TABLE note_labels (
+    note_id TEXT PRIMARY KEY REFERENCES paper_notes(id) ON DELETE CASCADE,
+    topic TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL DEFAULT 'green' CHECK(color IN ('green','yellow','blue','pink','purple'))
+);
+"""
+
+
 def statements(db: sqlite3.Connection, script: str) -> None:
     # sqlite3.executescript implicitly commits pending transactions.
     for statement in script.split(";"):
@@ -147,3 +156,6 @@ def migrate(db: sqlite3.Connection) -> None:
     if version < 3:
         statements(db, ORGANIZATION)
         db.execute("PRAGMA user_version=3")
+    if version < 4:
+        statements(db, NOTE_LABELS)
+        db.execute("PRAGMA user_version=4")

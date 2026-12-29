@@ -14,7 +14,8 @@ files = ["domain", "retrieval/provenance.py", "pipeline/citations.py",
          "pipeline/entities.py", "pipeline/grounding.py", "pipeline/paper_tasks.py", "pipeline/passages.py", "pipeline/planning.py", "pipeline/routing.py",
          "pipeline/session.py", "web/jobs.py", "web/migrations.py", "web/snapshots.py", "web/session_store.py",
          "web/check_sessions.py", "web/documents.py", "web/index_manager.py", "web/citation_views.py",
-         "web/note_center.py", "web/note_export.py"]
+         "web/note_center.py", "web/note_export.py", "web/note_labels.py",
+         "web/search.py", "web/search_text.py"]
 follow_imports = "silent"
 show_error_codes = true
 

@@ -7,6 +7,8 @@ from typing import Any
 
 from fastapi import Response
 
+from web.note_labels import COLOR_NAMES
+
 
 def _literal(text: str) -> str:
     """Keep arbitrary PDF text and comments literal when opening a Markdown file."""
@@ -26,7 +28,10 @@ def _markdown(groups: list[dict[str, Any]], total: int) -> str:
             lines.extend([_literal(" · ".join(filter(None, labels))), ""])
         for i, note in enumerate(paper["notes"], 1):
             kind = "回答引用" if note["source"] == "citation" else "原文划线"
-            lines.extend([f"### 笔记 {i} · {kind}", ""])
+            color = COLOR_NAMES[note["color"]]
+            lines.extend([f"### 笔记 {i} · {kind} · {color}", ""])
+            if note["topic"]:
+                lines.extend(["研究主题　" + _literal(note["topic"]), ""])
             for anchor in note["anchors"]:
                 lines.extend([f"第 {anchor['page']} 页", ""])
                 lines.extend("> " + line for line in _literal(anchor["quote"]).split("\n"))
@@ -55,6 +60,8 @@ def export_document(
         grouped[pid]["notes"].append(
             {
                 "source": row["source"],
+                "topic": row["topic"],
+                "color": row["color"],
                 "anchors": row["anchors"],
                 "claim": row["claim"],
                 "comment": row["comment"],

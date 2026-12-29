@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from domain.contracts import SessionStore
 from web.documents import DocumentProcessor
+from web.note_labels import Labels, write_labels
 
 
 class NoteCitation(BaseModel):
@@ -21,7 +22,7 @@ class Anchor(BaseModel):
     quote: str = Field(min_length=1, max_length=12000)
 
 
-class NoteText(BaseModel):
+class NoteText(Labels):
     claim: str = Field(default="", max_length=12000)
     comment: str = Field(default="", max_length=12000)
 
@@ -91,8 +92,9 @@ def notes_router(library, store):
         library.paper(paper_id)
         with store.connect() as db:
             rows = db.execute(
-                "SELECT n.id,n.anchors,n.claim,n.comment,s.job_id,s.citation_id,s.document_version "
-                "FROM paper_notes n LEFT JOIN note_sources s ON s.note_id=n.id "
+                "SELECT n.id,n.anchors,n.claim,n.comment,s.job_id,s.citation_id,s.document_version, "
+                "l.topic, l.color FROM paper_notes n LEFT JOIN note_sources s ON s.note_id=n.id "
+                "LEFT JOIN note_labels l ON l.note_id=n.id "
                 "WHERE n.paper_id=? ORDER BY n.rowid DESC",
                 (paper_id,),
             )
@@ -104,6 +106,8 @@ def notes_router(library, store):
                     "comment": row["comment"],
                     "anchors": json.loads(row["anchors"]),
                 }
+                if row["topic"] or row["color"] not in (None, "green"):
+                    item.update(topic=row["topic"], color=row["color"])
                 if row["job_id"]:
                     item["citation"] = {"job_id": row["job_id"], "citation_id": row["citation_id"]}
                     item["document_version"] = row["document_version"]
@@ -136,6 +140,8 @@ def notes_router(library, store):
                 "INSERT INTO paper_notes(id,paper_id,anchors,claim,comment) VALUES (?,?,?,?,?)",
                 (note_id, paper_id, anchors, claim, note.comment.strip()),
             )
+            if note.topic or note.color != "green":
+                write_labels(db, note_id, note.topic, note.color)
             if note.citation:
                 db.execute(
                     "INSERT INTO note_sources(note_id,job_id,citation_id,document_version) "
@@ -148,22 +154,32 @@ def notes_router(library, store):
         # The reader and the center can edit the same note from separate tabs.
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
-            "SELECT claim,comment FROM paper_notes WHERE paper_id=? AND id=?",
+            """SELECT n.claim,n.comment,coalesce(l.topic,'') AS topic,coalesce(l.color,'green') AS color
+               FROM paper_notes n LEFT JOIN note_labels l ON l.note_id=n.id
+               WHERE n.paper_id=? AND n.id=?""",
             (paper_id, note_id),
         ).fetchone()
         if row is None:
             raise KeyError(note_id)
-        if expected and (row["claim"], row["comment"]) != (expected.claim, expected.comment):
+        if expected and dict(row) != expected.model_dump():
             raise HTTPException(409, "笔记已在其他页面修改，请重新打开并核对。")
+        return row
 
     @router.patch("/{note_id}")
     def edit_note(paper_id: str, note_id: str, note: NoteEdit):
         with store.connect() as db:
-            current(db, paper_id, note_id, note.expected)
-            db.execute(
-                "UPDATE paper_notes SET claim=?, comment=? WHERE paper_id=? AND id=?",
-                (note.claim.strip(), note.comment.strip(), paper_id, note_id),
-            )
+            before = current(db, paper_id, note_id, note.expected)
+            if {"topic", "color"} & note.model_fields_set:
+                labels = {**dict(before), **note.model_dump(exclude_unset=True)}
+                write_labels(db, note_id, labels["topic"], labels["color"])
+            if {"claim", "comment"} & note.model_fields_set:
+                db.execute(
+                    "UPDATE paper_notes SET claim=?, comment=? WHERE paper_id=? AND id=?",
+                    (note.claim.strip(), note.comment.strip(), paper_id, note_id),
+                )
+        # Return the canonical name so a cross-page selection stays current after this edit.
+        if "topic" in note.model_fields_set:
+            return {"id": note_id, "topic": note.topic}
         return {"id": note_id}
 
     @router.delete("/{note_id}")

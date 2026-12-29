@@ -1,17 +1,10 @@
 import {$, el, action, api} from './ui.js';
 import {state} from './state.js';
 import {icon} from './icons.js';
+import {topicControls, labelNote} from './note-labels.js';
 import {downloadNotes} from './notes.js';
 
-function searchPattern(query) {
-  const words = query.split(/\s+/).filter(Boolean).map(s => s.replace(/[.*+?^$()|[\]\\]/g, '\\$&'));
-  return words.length ? new RegExp('(' + words.join('|') + ')', 'iu') : null;
-}
-
-function highlight(node, text, pattern) {
-  if (!pattern) node.textContent = text;
-  else text.split(pattern).forEach((part, i) => node.append(i % 2 ? el('mark', '', part) : part));
-}
+import {searchPattern, highlight} from './highlight.js';
 
 function noteContent(note, pattern) {
   const content = el('div', 'note-content');
@@ -78,9 +71,12 @@ function updateMenus(papers) {
 export function createNoteCenter({setView, openPaper, actions}) {
   const view = $('notes-view'), list = $('center-notes'), search = $('note-search');
   const more = $('notes-more'), favorite = $('notes-favorite'), download = $('download-notes');
-  const selectPage = $('notes-select-page'), selected = new Set();
+  const selectPage = $('notes-select-page'), selected = new Map();
   const sources = [...$('notes-source').querySelectorAll('button')];
+  const pageSize = 20;
   let page = 1, result = null, request, timer, downloading = false;
+
+  const topics = topicControls({selected, filter: change, refresh: () => load(true)});
 
   function filters() {
     const query = {sort: $('notes-sort').value};
@@ -88,7 +84,9 @@ export function createNoteCenter({setView, openPaper, actions}) {
     if ($('notes-paper').value) query.paper_id = $('notes-paper').value;
     const source = sources.find(b => b.getAttribute('aria-pressed') === 'true').dataset.source;
     if (source !== 'all') query.source = source;
+    if (topics.value !== null) query.topic = topics.value;
     const extra = {};
+    if ($('notes-color').value) extra.color = $('notes-color').value;
     if ($('notes-category').value) extra.category = $('notes-category').value.slice(1);
     if ($('notes-tag').value) extra.tag = $('notes-tag').value;
     if ($('notes-comment').value) extra.annotated = $('notes-comment').value === 'yes';
@@ -106,7 +104,7 @@ export function createNoteCenter({setView, openPaper, actions}) {
     selectPage.checked = !!count && count === ids.length;
     selectPage.indeterminate = count > 0 && count < ids.length;
     selectPage.disabled = !ids.length;
-    $('notes-clear').hidden = !selected.size;
+    $('move-topic').hidden = $('notes-clear').hidden = !selected.size;
     $('notes-clear').textContent = '清空已选 ' + selected.size + ' 条';
     download.disabled = downloading || !result?.total;
     download.querySelector('span').textContent = downloading ? '正在导出…'
@@ -118,12 +116,13 @@ export function createNoteCenter({setView, openPaper, actions}) {
 
   function card(note, paper, pattern) {
     const item = el('li', 'note-card'), head = el('header');
+    item.dataset.noteId = note.id;
     const checkbox = el('input');
     checkbox.type = 'checkbox';
     checkbox.value = note.id;
     checkbox.setAttribute('aria-label', '选择笔记 ' + paper.title);
     checkbox.onchange = () => {
-      if (checkbox.checked) selected.add(note.id);
+      if (checkbox.checked) selected.set(note.id, note.topic);
       else selected.delete(note.id);
       selection();
     };
@@ -132,7 +131,7 @@ export function createNoteCenter({setView, openPaper, actions}) {
     highlight(title, paper.title, pattern);
     const cited = note.source === 'citation';
     const badge = el('span', cited ? 'note-type cited' : 'note-type', cited ? '回答引用' : '原文划线');
-    head.append(checkbox, title, badge);
+    head.append(checkbox, title, labelNote(item, note), badge);
     const pages = [...new Set(note.anchors.map(a => a.page))];
     const foot = el('footer');
     const locate = el('button', 'text-link locate-note');
@@ -191,8 +190,10 @@ export function createNoteCenter({setView, openPaper, actions}) {
     list.inert = $('notes-pages').inert = true;
     list.setAttribute('aria-busy', 'true');
     try {
-      const params = new URLSearchParams({...query, page});
-      const data = await api('/api/notes?' + params, {signal: controller.signal});
+      const params = new URLSearchParams({...query, page, page_size: pageSize});
+      const [data] = await Promise.all([
+        api('/api/notes?' + params, {signal: controller.signal}), topics.update()
+      ]);
       if (controller.signal.aborted) return;
       render(data, query);
       if (scroll) view.scrollTop = 0;
@@ -210,9 +211,9 @@ export function createNoteCenter({setView, openPaper, actions}) {
     }
   }
 
-  function change(delayed = false) {
+  function change(delayed = false, targetPage = 1) {
     selected.clear();
-    page = 1;
+    page = targetPage;
     if (!delayed) return load(true);
     clearTimeout(timer);
     request?.abort();
@@ -221,20 +222,31 @@ export function createNoteCenter({setView, openPaper, actions}) {
     list.inert = $('notes-pages').inert = true;
     timer = setTimeout(() => load(true), 170);
   }
-  function reset(text = '') {
+  function reset(text = '', targetPage = 1) {
     search.value = text;
+    topics.reset();
     for (const select of view.querySelectorAll('select:not(#notes-format)')) select.selectedIndex = 0;
     for (const button of sources) button.setAttribute('aria-pressed', String(button.dataset.source === 'all'));
     favorite.setAttribute('aria-pressed', 'false');
-    return change();
+    return change(false, targetPage);
   }
-  function open(text) {
+  async function open(text, note) {
     if (!$('reader').hidden) $('close-reader').click();
     setView('notes');
-    return text === undefined ? load() : reset(text);
+    if (text === undefined) return load();
+    await reset(text, note ? Math.floor(note.position / pageSize) + 1 : 1);
+    if (note) {
+      const item = [...list.children].find(node => node.dataset.noteId === note.note_id);
+      if (item) {
+        item.tabIndex = -1;
+        item.focus({preventScroll: true});
+        item.scrollIntoView({block: 'center'});
+      }
+    }
   }
-  function changed(removedId) {
+  function changed({removedId, saved} = {}) {
     if (removedId) selected.delete(removedId);
+    if (saved && selected.has(saved.id)) selected.set(saved.id, saved.topic);
     if (state.activeView === 'notes') return load();
   }
   $('show-notes').onclick = () => open();
@@ -245,7 +257,7 @@ export function createNoteCenter({setView, openPaper, actions}) {
     if (event.key === 'Enter' && !event.isComposing) change();
   };
   $('notes-sort').onchange = () => { page = 1; load(true); };
-  for (const id of ['notes-paper', 'notes-category', 'notes-tag', 'notes-comment']) {
+  for (const id of ['notes-paper', 'notes-category', 'notes-tag', 'notes-comment', 'notes-color']) {
     $(id).onchange = () => change();
   }
   more.onclick = () => {
@@ -264,7 +276,7 @@ export function createNoteCenter({setView, openPaper, actions}) {
   selectPage.onchange = () => {
     if (!result) return;
     for (const note of result.items) {
-      if (selectPage.checked) selected.add(note.id);
+      if (selectPage.checked) selected.set(note.id, note.topic);
       else selected.delete(note.id);
     }
     selection();
@@ -278,7 +290,7 @@ export function createNoteCenter({setView, openPaper, actions}) {
     selection();
     try {
       await downloadNotes(result.query, $('notes-format').value, selected.size || result.total,
-        selected.size ? [...selected] : undefined);
+        selected.size ? [...selected.keys()] : undefined);
     } catch (error) {
       if (error.status === 409) { selected.clear(); await load(); }
       throw error;

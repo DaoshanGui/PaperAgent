@@ -1,5 +1,6 @@
 import {notebook, selectionAnchors, endOf} from './notes.js';
 import {readingHints} from './profile.js';
+import {createReaderFind} from './reader-find.js';
 import {pdfViewport} from './viewport.js';
 import {rememberRead} from './home.js';
 import {state, paperScope} from './state.js';
@@ -17,6 +18,10 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
   const hints = readingHints({el, api, locate: action((paper, link) =>
     openPaper(paper, {locations: [locationOf(link)]}))});
   let viewport, requests, returnFocus, versionRead;
+  const finder = createReaderFind({
+    open: findText => openPaper(readerPaper, {findText, deferHints: true}),
+    jump: page => viewport?.jump(page)
+  });
   function savePosition() {
     if (versionRead) rememberRead(readerPaper.id, versionRead, viewport?.current() || 1);
   }
@@ -46,7 +51,7 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
     link.rel = 'noopener noreferrer';
     return link;
   }
-  async function openPaper(paper, {locations = [], instance, source, resume, noteId, deferHints = false} = {}) {
+  async function openPaper(paper, {locations = [], instance, source, resume, noteId, findText = '', deferHints = false} = {}) {
     if ($('reader').hidden) returnFocus = document.activeElement;
     const request = ++readerRequest;
     release();
@@ -54,6 +59,8 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
     const signal = requests.signal;
     readerPaper = paper;
     notes.reset(paper);
+    finder.reset(paper, findText);
+    if (findText && !$('notes-panel').hidden) $('toggle-notes').click();
     $('annotate').disabled = true;
     selectedPassage = '';
     $('ask-selection').disabled = true;
@@ -94,8 +101,14 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
         $('reader-hint').textContent = note ? '原文版本已变化，已保留笔记。' : '未找到这条笔记。';
       }
     }
-    const saved = items.filter(note => !note.stale).flatMap(note =>
-      note.anchors.map(locationOf));
+    if (findText) {
+      locations = await finder.find(url, findText, documentData.document_version, signal);
+      if (signal.aborted) return;
+    }
+    // Where annotations overlap, the selected note takes priority, then the newest one.
+    const saved = items.filter(note => !note.stale)
+      .sort((a, b) => Number(b.id === noteId) - Number(a.id === noteId))
+      .flatMap(note => note.anchors.map(anchor => ({...locationOf(anchor), color: note.color || 'green'})));
     const changed = instance?.document_version && instance.document_version !== documentData.document_version;
     if (changed) {
       locations = [];
@@ -118,7 +131,18 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
       const ranges = targets.filter(matches).sort((a,b) => a.start - b.start);
       if (targets.length !== ranges.length) $('reader-hint').textContent = '原文已变化，未高亮不匹配的摘录。';
       const noted = savedHere.filter(matches);
-      const within = (ranges, offset) => ranges.some(r => r.start <= offset && offset < r.end);
+      const at = (items, offset) => items.find(r => r.start <= offset && offset < r.end);
+      function segment(offset, className, value) {
+        const match = at(ranges, offset);
+        const node = el(match ? 'mark' : 'span', className, value);
+        if (match?.hit !== undefined) node.dataset.hit = match.hit;
+        const note = at(noted, offset);
+        if (note) {
+          node.classList.add('annotated');
+          node.dataset.color = note.color;
+        }
+        return node;
+      }
       if (isPdf) {
         const sheet = el('div', 'pdf-sheet');
         sheet.style.aspectRatio = `${page.width} / ${page.height}`;
@@ -135,11 +159,9 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
             textOffsets.set(node, char.offset); layer.append(node); continue;
           }
           const [x0,y0,x1,y1] = char.box;
-          const highlighted = ranges.some(r => char.offset >= r.start && char.offset < r.end);
-          const span = el(highlighted ? 'mark' : 'span', 'pdf-char', char.text);
+          const span = segment(char.offset, 'pdf-char', char.text);
           const windowStart = char.offset - char.offset % profile.window_chars;
           if (windowStart !== lastWindow) { span.dataset.windowStart = windowStart; lastWindow = windowStart; }
-          if (within(noted, char.offset)) span.classList.add('annotated');
           textOffsets.set(span.firstChild, char.offset);
           Object.assign(span.style, {left: `${x0 / page.width * 100}%`, top: `${y0 / page.height * 100}%`,
             width: `${(x1-x0) / page.width * 100}%`, height: `${(y1-y0) / page.height * 100}%`,
@@ -156,7 +178,7 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
           const start = stops[i-1];
           const node = document.createTextNode(chars.slice(start, stops[i]).join(''));
           textOffsets.set(node, start);
-          const part = el(within(ranges, start) ? 'mark' : 'span', within(noted, start) ? 'annotated' : '');
+          const part = segment(start);
           if (start % profile.window_chars === 0) part.dataset.windowStart = start;
           part.append(node); text.append(part);
         }
@@ -186,7 +208,8 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
     if (signal.aborted) return;
     versionRead = documentData.document_version;
     savePosition();
-    for (const page of targets) {
+    if (findText) finder.focus();
+    for (const page of findText ? [] : targets) {
       const button = el('button', 'secondary', `第 ${page} 页`);
       button.onclick = action(() => viewport ? viewport.jump(page) : content.querySelector('mark')?.scrollIntoView());
       $('reader-footer').append(button);

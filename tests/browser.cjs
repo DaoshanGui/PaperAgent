@@ -7,6 +7,7 @@ const measureOnly = process.argv.includes('--measure');
 const workbench = require('./workbench.cjs');
 const library = require('./library.cjs');
 const notesCenter = require('./notes.cjs');
+const knowledge = require('./knowledge.cjs');
 const sessionDetail = /^\/api\/sessions\/[^/?]+$/;
 
 async function inspectReader(page, requests) {
@@ -187,6 +188,7 @@ async function main() {
       await workbench.storageFailure(browser, base);
       await library(page, base, ask, releaseGrounding);
       await notesCenter(page, base, requests);
+      await knowledge(page, base, requests);
     }
     assert.deepEqual(errors, []);
   } finally {

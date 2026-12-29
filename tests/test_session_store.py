@@ -8,6 +8,7 @@ import pytest
 from agent import AgentState
 from pipeline.orchestrator import ResearchPipeline
 from tests.support import FakeSearcher, standard_client
+from web.migrations import VERSION
 from web.store import Store, dumps
 
 
@@ -50,7 +51,7 @@ def test_legacy_upgrade_is_idempotent_and_keeps_profile_and_notes(tmp_path):
     original = old_workspace(tmp_path)
     store = Store(tmp_path)
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == VERSION
         assert "private old" not in db.execute("SELECT state FROM sessions").fetchone()[0]
         assert db.execute("SELECT count(*) FROM messages").fetchone()[0] == 2
         assert db.execute("SELECT count(*) FROM research_facts").fetchone()[0] == 0

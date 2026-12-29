@@ -102,13 +102,22 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
     if (id) $('chat-view').classList.remove('is-home');
     else showConversation();
   }
-  async function selectSession(id) {
+  async function selectSession(id, jobId) {
     if (submitting || changingSession) return;
     changingSession = true;
     updateComposer();
     try {
       activate(id);
       if (id) await Promise.all([loadConversation(true), loadSessions()]);
+      if (jobId && state.sessionId === id) {
+        const turn = [...$('conversation').children].find(node => node.dataset.jobId === jobId);
+        if (turn) {
+          turn.classList.add('found-turn');
+          turn.tabIndex = -1;
+          turn.focus({preventScroll: true});
+          turn.scrollIntoView({block: 'start'});
+        }
+      }
     } catch (error) {
       if (error.status !== 404) throw error;
       await start();

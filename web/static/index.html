@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/assets/workbench.css">
   <link rel="stylesheet" href="/assets/library.css">
   <link rel="stylesheet" href="/assets/notes.css">
+  <link rel="stylesheet" href="/assets/knowledge.css">
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -132,9 +133,10 @@
             <button id="download-notes" class="primary" data-icon="download" disabled><span>导出笔记</span></button>
           </div>
         </header>
+        <div id="topic-strip" role="group" aria-label="按研究主题筛选" hidden></div>
         <div class="notes-query" role="search" aria-label="查找笔记">
           <label class="notes-search" data-icon="search"><input type="search" id="note-search" maxlength="300"
-            autocomplete="off" aria-label="搜索笔记" placeholder="搜索论文标题、摘录、回答结论或批注"></label>
+            autocomplete="off" aria-label="搜索笔记" placeholder="搜索主题、标题、摘录、回答结论或批注"></label>
           <select id="notes-paper" aria-label="筛选论文"><option value="">全部论文</option></select>
           <button id="notes-more" class="secondary" data-icon="filter" aria-expanded="false" aria-controls="notes-filters"><span>筛选</span></button>
           <div id="notes-filters" hidden>
@@ -143,6 +145,7 @@
             <select id="notes-comment" aria-label="批注状态">
               <option value="">全部批注状态</option><option value="yes">有批注</option><option value="no">无批注</option>
             </select>
+            <select id="notes-color" aria-label="批注颜色"><option value="">全部颜色</option></select>
             <button class="secondary" id="notes-favorite" data-icon="star" aria-pressed="false">仅收藏论文</button>
           </div>
         </div>
@@ -158,6 +161,7 @@
         </div>
         <div class="notes-status">
           <label><input type="checkbox" id="notes-select-page" disabled>全选本页</label>
+          <button class="text-link" id="move-topic" hidden>设置主题</button>
           <button class="text-link" id="notes-clear" hidden>清空选择</button>
           <span id="notes-count" role="status"></span>
           <button class="text-link" id="notes-reset" hidden>重置筛选</button>
@@ -189,9 +193,18 @@
       <button id="ask-selection" class="secondary" disabled>选中文字后提问</button>
       <button id="annotate" class="secondary" disabled>划线批注</button>
       <button id="toggle-notes" class="secondary" aria-expanded="false">本篇笔记</button>
+      <button id="find-paper" class="secondary" aria-expanded="false" aria-controls="reader-search">查找</button>
       <button class="secondary" id="start-hints" hidden>开启本次阅读关联（使用 API）</button>
       <span id="reader-hint" role="status"></span>
     </div>
+    <form id="reader-search" hidden role="search" aria-label="查找本篇原文">
+      <input id="reader-keyword" type="search" aria-label="原文关键词" maxlength="300" placeholder="查找本篇原文" required>
+      <button type="submit" aria-label="搜索本篇原文" data-icon="search"></button>
+      <output id="reader-count" aria-live="polite"></output>
+      <button id="previous-hit" type="button" aria-label="上一处匹配" disabled>↑</button>
+      <button id="next-hit" type="button" aria-label="下一处匹配" disabled>↓</button>
+      <button id="close-find" type="button" aria-label="关闭查找" data-icon="close"></button>
+    </form>
     <details id="research-link" hidden><summary>与当前研究问题的关联</summary><div id="research-link-body"></div></details>
     <section id="notes-panel" hidden>
       <button id="export-notes" class="secondary">导出 Markdown</button>
@@ -201,8 +214,14 @@
     <footer id="reader-footer"></footer>
   </aside>
   <dialog id="finder" aria-label="搜索论文、会话和笔记">
-    <div><span data-icon="search"></span><input id="finder-query" type="search" aria-label="搜索标题或笔记" placeholder="搜索论文、会话或笔记…" maxlength="300" autocomplete="off">
+    <div><span data-icon="search"></span><input id="finder-query" type="search" aria-label="搜索原文、历史问答和笔记" placeholder="搜索原文、历史问答和笔记…" maxlength="300" autocomplete="off">
       <button class="icon-button" id="close-finder" aria-label="关闭搜索" data-icon="close"></button></div>
+    <div id="finder-kinds" role="group" aria-label="搜索范围">
+      <button data-kind="all" aria-pressed="true">全部</button>
+      <button data-kind="papers" aria-pressed="false">论文</button>
+      <button data-kind="turns" aria-pressed="false">问答</button>
+      <button data-kind="notes" aria-pressed="false">笔记</button>
+    </div>
     <div id="matches"></div>
   </dialog>
   <div id="citation-preview" role="tooltip" hidden></div>
@@ -222,10 +241,22 @@
       <footer><button type="button" id="cancel-editor" class="secondary">取消</button><button class="primary" id="save-editor" type="submit">保存</button></footer>
     </form>
   </dialog>
+  <datalist id="known-topics"></datalist>
+  <dialog id="topic-dialog" aria-labelledby="topic-title">
+    <form id="topic-form">
+      <h2 id="topic-title">设置研究主题</h2>
+      <p id="topic-count"></p>
+      <label>研究主题<input id="batch-topic" list="known-topics" maxlength="60" autocomplete="off" placeholder="选择或输入主题，留空移回未归类"></label>
+      <p id="topic-error" role="alert"></p>
+      <div><button type="button" id="cancel-topic" class="secondary">取消</button><button type="submit" id="save-topic" class="primary">确定</button></div>
+    </form>
+  </dialog>
   <dialog id="note-dialog" aria-labelledby="note-dialog-title">
     <form id="note-form">
       <h2 id="note-dialog-title">论文笔记</h2><p id="note-paper"></p>
       <blockquote id="note-quote"></blockquote>
+      <label>研究主题<input id="note-topic" list="known-topics" maxlength="60" autocomplete="off" placeholder="选择或输入主题，可留空"></label>
+      <fieldset id="note-palette"><legend>批注颜色</legend></fieldset>
       <label id="claim-label">回答中的结论<textarea id="note-claim" rows="3" maxlength="12000"></textarea></label>
       <label>我的批注<textarea id="note-comment" rows="3" maxlength="12000" placeholder="可留空，直接保存摘录"></textarea></label>
       <p id="note-error" role="alert"></p>

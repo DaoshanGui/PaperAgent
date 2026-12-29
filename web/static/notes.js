@@ -1,5 +1,7 @@
 // Offsets refer to Unicode code points on a page of the original document.
 import {$, el, action, api, request} from './ui.js';
+import {labelNote, setupColors, loadTopics} from './note-labels.js';
+
 const length = text => Array.from(text).length;
 export const endOf = anchor => anchor.start + length(anchor.quote);
 
@@ -25,7 +27,9 @@ export function selectionAnchors(range, pages, offsets) {
 
 const path = (paper, note) => '/api/papers/' + encodeURIComponent(paper.id) + '/notes'
   + (note ? '/' + encodeURIComponent(note.id) : '');
-const fields = note => ({claim: note.claim, comment: note.comment});
+const fields = note => ({
+  claim: note.claim, comment: note.comment, topic: note.topic || '', color: note.color || 'green'
+});
 
 export async function downloadNotes(filters, format, expectedCount, ids, title = 'PaperAgent') {
   const response = await request('/api/notes/export', {
@@ -42,6 +46,7 @@ export async function downloadNotes(filters, format, expectedCount, ids, title =
 // One dialog and one save path for the reader and the workspace notebook.
 export function createNoteActions(changed) {
   const dialog = $('note-dialog'), save = $('save-note');
+  setupColors();
   let draft = null;
   function edit(paper, {anchors, claim = '', comment = ''}, existing = null, citation = null) {
     if (!anchors.length && !existing) return;
@@ -51,6 +56,10 @@ export function createNoteActions(changed) {
     $('note-claim').value = claim;
     $('claim-label').hidden = !claim;
     $('note-comment').value = comment;
+    $('note-topic').value = existing?.topic || '';
+    $('note-form').elements.namedItem('color').value = existing?.color || 'green';
+    // Suggestions are optional. A failed lookup must not prevent saving a note.
+    loadTopics().catch(() => {});
     $('note-error').textContent = '';
     dialog.showModal();
     $('note-comment').focus();
@@ -63,7 +72,7 @@ export function createNoteActions(changed) {
       if (error.status === 409 || error.status === 404) await changed(paper);
       throw error;
     }
-    await changed(paper, note.id);
+    await changed(paper, {removedId: note.id});
   }
   $('cancel-note').onclick = () => dialog.close();
   dialog.onclose = action(async () => {
@@ -76,13 +85,17 @@ export function createNoteActions(changed) {
     event.preventDefault();
     if (save.disabled || !draft) return;
     const {anchors, existing, citation, paper} = draft;
-    const body = {claim: $('note-claim').value, comment: $('note-comment').value};
+    const body = {
+      claim: $('note-claim').value, comment: $('note-comment').value,
+      topic: $('note-topic').value, color: $('note-form').elements.namedItem('color').value
+    };
     if (existing) body.expected = fields(existing);
     else body.anchors = anchors;
     if (citation) body.citation = citation;
     save.disabled = $('cancel-note').disabled = true;
+    let saved;
     try {
-      await api(path(paper, existing), {
+      saved = await api(path(paper, existing), {
         method: existing ? 'PATCH' : 'POST', body: JSON.stringify(body)
       });
     } catch (error) {
@@ -92,7 +105,7 @@ export function createNoteActions(changed) {
       return;
     } finally { save.disabled = $('cancel-note').disabled = false; }
     dialog.close();
-    await changed(paper);
+    await changed(paper, {saved});
   });
   return {edit, remove};
 }
@@ -124,6 +137,7 @@ export function notebook({refresh, actions}) {
     $('note-list').replaceChildren(...items.map(note => {
       const item = el('li');
       if (note.id === activeId) item.className = 'active-note';
+      item.append(labelNote(item, note));
       item.append(el('blockquote', '', note.anchors.map(a => a.quote).join('\n')));
       if (note.claim) item.append(el('p', '', '回答结论：' + note.claim));
       if (note.comment) item.append(el('p', '', '我的批注：' + note.comment));
