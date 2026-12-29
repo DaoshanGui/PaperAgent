@@ -1,5 +1,5 @@
 import {$, el, notify, api, action} from './ui.js';
-import {state, read, write, workspaceKey, pending, stablePrefix} from './state.js';
+import {state, read, write, workspaceKey, pending, stablePrefix, paperScope, searchable} from './state.js';
 import {watchJob, cancelButton} from './jobs.js';
 import {renderSessionMetrics, renderUsage, renderTrace} from './usage.js';
 import {createComposer} from './composer.js';
@@ -7,7 +7,7 @@ import {createHome} from './home.js';
 import {renderAnswer} from './answer.js';
 import {icon} from './icons.js';
 
-export function createChat({setView, openPaper, openReference, showProfile, profileChanged, refreshLibrary}) {
+export function createChat({setView, openPaper, openReference, showProfile, profileChanged, refreshLibrary, choose}) {
   let turns = [];
   let submitting = false;
   let changingSession = true;
@@ -16,13 +16,45 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
   const composer = createComposer();
   const home = createHome({openPaper, selectSession, insert: composer.insert});
 
+  let unavailable = false;
   function updateComposer() {
-    composer.update({changing: changingSession, submitting, pending: turns.some(pending)});
+    composer.update({changing: changingSession, submitting, pending: turns.some(pending), unavailable});
+  }
+  function renderScope() {
+    const ids = paperScope();
+    $('scope-bar').hidden = !ids;
+    $('chat-view').classList.toggle('scoped', !!ids);
+    unavailable = false;
+    if (!ids) return;
+    const papers = new Map(state.papers.map(p => [p.id, p]));
+    unavailable = !ids.length || ids.some(id => !searchable(papers.get(id)));
+    const label = ids.length === 1 ? papers.get(ids[0])?.title : ids.length + ' 篇论文';
+    $('scope-summary').textContent = unavailable ? '范围失效，请更新索引或换论文' : '仅查 · ' + label;
+    $('scope-summary').classList.toggle('error', unavailable);
+    $('scope-list').replaceChildren(...ids.map(id => {
+      const paper = papers.get(id);
+      const row = el('li');
+      const title = (searchable(paper) ? '' : '不可检索 · ') + (paper?.title || id);
+      if (!paper) row.textContent = title;
+      else {
+        const open = el('button', 'text-link', title);
+        open.type = 'button';
+        open.onclick = action(() => openPaper(paper));
+        row.append(open);
+      }
+      return row;
+    }));
+  }
+  function refreshPapers() {
+    renderScope();
+    updateComposer();
+    home.refresh();
   }
   function showConversation() {
     const empty = !turns.length;
     $('chat-view').classList.toggle('is-home', empty);
-    $('question').placeholder = empty ? '提出问题，或比较几篇论文的研究方法…' : '继续追问…';
+    $('question').placeholder = !empty ? '继续追问…' : paperScope()
+      ? '围绕所选论文提问…' : '提出问题，或比较几篇论文的研究方法…';
     composer.resize();
     if (empty) home.refresh();
   }
@@ -31,7 +63,8 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
       const item = el('li');
       const selected = s.id === state.sessionId;
       const button = el('button', selected ? 'selected' : '');
-      button.append(icon('chat'), el('span', '', s.title));
+      button.append(icon(s.paper_ids ? 'books' : 'chat'), el('span', '', s.title));
+      if (s.paper_ids) button.append(el('small', 'scope-count', s.paper_ids.length + ' 篇'));
       button.title = s.title;
       if (!selected && composer.hasDraft(s.id)) button.append(el('small', 'has-draft', '草稿'));
       if (selected) button.setAttribute('aria-current', 'page');
@@ -55,6 +88,8 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
     closeStreams();
     conversationRequest++;
     state.sessionId = id;
+    $('scope-detail').open = false;
+    renderScope();
     write(workspaceKey('session'), id || 'home');
     if (id && state.sessions.some(s => s.id === id && s.title !== '新会话')) write(workspaceKey('last'), id);
     turns = [];
@@ -79,19 +114,21 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
       await start();
     } finally { changingSession = false; updateComposer(); }
   }
-  async function createSession(moveDraft) {
-    const session = await api('/api/sessions', {method: 'POST'});
+  async function createSession(moveDraft, ids) {
+    const session = await api('/api/sessions', {method: 'POST',
+      body: ids ? JSON.stringify({paper_ids: ids}) : undefined});
     sessionRequest++;
     state.sessions.unshift(session);
     if (moveDraft) composer.moveToSession(session.id);
     activate(session.id);
     if (!moveDraft) showConversation();
   }
-  async function newSession() {
-    if (submitting || changingSession) return;
+  async function newSession(ids) {
+    if (submitting || changingSession) throw new Error('请等待当前操作完成。');
+    notify();
     changingSession = true;
     updateComposer();
-    try { await createSession(false); }
+    try { await createSession(false, ids); }
     finally { changingSession = false; updateComposer(); }
     $('question').focus();
   }
@@ -216,7 +253,7 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
     event.preventDefault();
     const original = $('question').value;
     const question = original.trim();
-    if (!question || changingSession || submitting || turns.some(pending)) return;
+    if (!question || unavailable || changingSession || submitting || turns.some(pending)) return;
     notify();
     submitting = true;
     updateComposer();
@@ -224,8 +261,9 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
       if (!state.sessionId) await createSession(true);
       const selected = state.sessionId;
       const job = await api(`/api/sessions/${selected}/messages`, {
-        method: 'POST', body: JSON.stringify({question, online_enabled: $('online-enabled').checked})
+        method: 'POST', body: JSON.stringify({question, online_enabled: $('online-enabled').checked, paper_ids: paperScope()})
       });
+      $('scope-detail').open = false;
       composer.clear(selected, original);
       write(workspaceKey('last'), selected);
       if (pending(job)) {
@@ -247,7 +285,9 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
       updateComposer();
     }
   }
-  $('new-session').onclick = action(newSession);
+  $('new-session').onclick = action(() => newSession());
+  $('change-scope').onclick = () => choose(paperScope());
+  $('leave-scope').onclick = action(() => selectSession(null));
   $('delete-session').onclick = action(async () => {
     const id = state.sessionId;
     if (!id || changingSession || submitting || !confirm('删除这个会话、草稿及其回答记录？论文文件会保留。')) return;
@@ -281,9 +321,12 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
 
   window.addEventListener('focus', action(async () => {
     if (state.activeView === 'chat' && state.sessionId && !changingSession && !submitting) {
-      try { await loadConversation(); }
+      try {
+        await loadConversation();
+        if (paperScope()) await refreshLibrary();
+      }
       catch (error) { if (error.status === 404) await start(); else throw error; }
     }
   }));
-  return {start, selectSession, insert: composer.insert, home};
+  return {start, selectSession, newSession, refreshPapers, insert: composer.insert, home};
 }

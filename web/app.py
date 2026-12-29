@@ -6,13 +6,14 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent import AgentState
@@ -34,14 +35,43 @@ from web.notes import notes_router, recent_notes
 from web.presentation import answer_html, readable_trace, session_metrics
 from web.profile import profile_router
 from web.reader import reader_router
-from web.store import Store
+from web.store import ScopeUnavailable, Store
 from web.streaming import job_events
 
 logger = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 
 
-class Question(BaseModel):
+class SessionOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    paper_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(default=None, min_length=1)
+
+    @field_validator("paper_ids")
+    @classmethod
+    def distinct_papers(cls, ids):
+        if ids is None or len(set(ids)) != len(ids) or any(not item.strip() for item in ids):
+            raise ValueError("请选择有效且不重复的论文。")
+        return ids
+
+
+class OrganizationEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    category: str = Field(default="", max_length=48)
+    tags: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(default_factory=list, max_length=20)
+    favorite: bool = False
+
+    @field_validator("tags")
+    @classmethod
+    def unique_tags(cls, tags):
+        result = {}
+        for tag in tags:
+            if any(char in tag for char in ",，、\n\r"):
+                raise ValueError("请分开提交每个标签。")
+            result.setdefault(tag.casefold(), tag)
+        return list(result.values())
+
+
+class Question(SessionOptions):
     question: str = Field(min_length=1, max_length=12000)
     online_enabled: bool = Field(default=False, strict=True)
 
@@ -146,6 +176,10 @@ class Workspace:
         saved = self.store.load_session(session_id)
         state = AgentState(**saved.state)
         runtime = {**self.config, "retrieval": asdict(config), "online_enabled": request.online_enabled}
+        ids = self.store.session_header(session_id).get("paper_ids")
+        if ids is not None:
+            self.library.indexes.require_scope(ids, pinned=config)
+            runtime.update(paper_scope=ids, online_enabled=False)
         pipeline = self.pipeline_factory(runtime)
         pipeline.profile_store = self.store
         pipeline.literature = self.literature
@@ -157,7 +191,8 @@ class Workspace:
 
         checkpoint()
         pipeline.set_event_handler(publish)
-        pipeline.paper_importer = lambda papers: self.import_papers(papers, on_event=publish)
+        if ids is None:
+            pipeline.paper_importer = lambda papers: self.import_papers(papers, on_event=publish)
         result = pipeline.run(question, state)
         checkpoint()
         display_answer = result.answer
@@ -170,6 +205,10 @@ class Workspace:
                 if not limited and stage.stage in {"Reflect", "Generate"}:
                     display_answer = "这轮回答未能完成。请展开下方“查看回答过程”，查看失败步骤和原因。"
         references, citations = public_citations(result, self.library)
+        if ids is not None:
+            allowed = set(ids)
+            if any(row["paper_id"] not in allowed for row in (*result.evidence, *references, *citations)):
+                raise ScopeUnavailable("引用超出了所选论文范围，本轮未保存，请重新提问。")
         public = {"answer_html": answer_html(display_answer, references, result.citation_instances),
                   "references": references, "citations": citations,
                   "action": result.action, "trace": readable_trace(result.trace), "usage": result.usage}
@@ -208,6 +247,10 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
         return response
 
+    @app.exception_handler(ScopeUnavailable)
+    async def unavailable(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     @app.exception_handler(KeyError)
     async def not_found(request, exc):
         return JSONResponse({"detail": "没有找到这条记录。"}, status_code=404)
@@ -234,8 +277,11 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         return workspace.store.sessions()
 
     @app.post("/api/sessions", status_code=201)
-    def new_session():
-        return workspace.store.create_session()
+    def new_session(body: SessionOptions | None = None):
+        ids = body.paper_ids if body else None
+        if ids is not None:
+            workspace.library.indexes.require_scope(ids)
+        return workspace.store.create_session(ids)
 
     @app.get("/api/sessions/{session_id}")
     def session(session_id: str, after: str | None = None):
@@ -249,7 +295,7 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         metrics = session_metrics(state, turns, context_limit)
         if after is not None:
             metrics["usage"].update(workspace.store.usage_totals(session_id))
-        return {"id": row["id"], "title": row["title"], "turns": turns, "metrics": metrics}
+        return {**row, "turns": turns, "metrics": metrics}
 
     @app.delete("/api/sessions/{session_id}")
     def delete_session(session_id: str):
@@ -268,6 +314,13 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
             workspace.store.load_session(session_id)
         except (ValueError, TypeError) as exc:
             raise HTTPException(409, "会话记录不完整。已保留原数据，请检查会话或新建会话。") from exc
+        ids = workspace.store.session_header(session_id).get("paper_ids")
+        if body.paper_ids is not None and body.paper_ids != ids:
+            raise HTTPException(409, "当前会话的论文范围已固定，请重新选择论文并新建会话。")
+        if ids is not None:
+            if body.online_enabled:
+                raise HTTPException(409, "限定论文会话只查所选原文，无法同时联网。")
+            workspace.library.indexes.require_scope(ids)
         question = body.question.strip()
         if not question:
             raise HTTPException(422, "请输入问题。")
@@ -305,6 +358,13 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     @app.get("/api/papers")
     def papers():
         return workspace.library.papers()
+
+    @app.patch("/api/papers/{paper_id}/organization")
+    def organize(paper_id: str, body: OrganizationEdit):
+        changes = body.model_dump(exclude_unset=True)
+        if not changes:
+            raise HTTPException(422, "请选择要修改的分类、标签或收藏。")
+        return workspace.library.documents.organize(paper_id, changes)
 
     @app.get("/api/papers/{paper_id}/reader")
     def reader(paper_id: str):

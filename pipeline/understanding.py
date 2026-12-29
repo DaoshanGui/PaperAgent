@@ -180,6 +180,7 @@ class GuardrailsStage:
 
     client: CompletionClient | None
     max_input_chars: int = 8000
+    scoped: bool = False
 
     def __post_init__(self) -> None:
         if self.max_input_chars <= 0:
@@ -213,6 +214,11 @@ class GuardrailsStage:
                 "reason": "semantic classifier unavailable; defer to NLU",
                 "source": "fallback",
             }
+        example = (
+            "The user has selected papers. Allow references like 'this paper' without a title. "
+            if self.scoped else
+            "For example, asking about Self-RAG on an unknown new benchmark is allow, even if no such benchmark exists. "
+        )
         prompt = (
             "Classify whether this request belongs to LLM, RAG, AI agents, their research papers, "
             "or prerequisite concepts needed to understand them. Basic questions such as what is RAG "
@@ -224,8 +230,7 @@ class GuardrailsStage:
             "Distinguish this from general technical explanations, public usage or a paper's methods. "
             "Judge topic relevance, NOT answerability: unknown papers, invented dataset names, future dates, "
             "unavailable results and false premises within this domain must still be allowed. Retrieval and "
-            "Reflect will check their evidence. For example, asking about Self-RAG on an unknown new "
-            "benchmark is allow, even if no such benchmark exists. "
+            f"Reflect will check their evidence. {example}"
             "If the user asks what a term in an earlier response means or whether it was a typo, "
             "use allow. A named term is enough to discuss its meaning. Use clarify for genuinely ambiguous "
             "requests, and refuse for clearly out-of-domain requests. Return ONLY JSON with non-empty "
@@ -275,6 +280,7 @@ class NLUStage:
     client: CompletionClient | None
     max_history_messages: int = HISTORY_MESSAGES
     planning: bool = False
+    scoped: bool = False
 
     def __post_init__(self) -> None:
         if self.max_history_messages < 0:
@@ -320,6 +326,17 @@ class NLUStage:
             list(history[-self.max_history_messages :]) if self.max_history_messages else []
         )
         source_context = _traceable_context(message, recent_history, memory)
+        knowledge_policy = (
+            "The user has selected local papers. Choose paper for all questions about them, including "
+            "definitions. References like 'this paper' or 'these papers' refer to the selection. "
+            "Keep unnamed references implicit. Do not invent titles or comparison targets. "
+            if self.scoped else
+            "Choose general for definitions, relationships, differences and how concepts or protocols work "
+            "together (e.g. the relationship between RAG and MCP / Model Context Protocol). Named terms, "
+            "comparison_targets or an earlier discussion of a paper do not by themselves require retrieval. "
+            "Choose paper when answering requires facts about a specific paper or its proposed method "
+            "(e.g. Self-RAG), attributed claims, cited examples, or measured results. "
+        )
         prompt = (
             "Classify the CURRENT user request as exactly one intent: new_search, follow_up, "
             "clarification, or out_of_scope. Greetings and assistant introductions have already been "
@@ -379,11 +396,7 @@ class NLUStage:
             "Use excluded_titles for papers explicitly excluded by the user; resolve 'this paper' from "
             "history. Copy the known title or method name exactly and preserve it in standalone_query. "
             "Do not exclude the subject of ordinary questions about a paper. Empty exclusions are allowed. "
-            "Choose general for definitions, relationships, differences and how concepts or protocols work "
-            "together (e.g. the relationship between RAG and MCP / Model Context Protocol). Named terms, "
-            "comparison_targets or an earlier discussion of a paper do not by themselves require retrieval. "
-            "Choose paper when answering requires facts about a specific paper or its proposed method "
-            "(e.g. Self-RAG), attributed claims, cited examples, or measured results. "
+            f"{knowledge_policy}"
             "Requests for current/latest facts or specific measurements require paper evidence. "
             "For new_search/follow_up, needs_retrieval is true exactly when knowledge_mode is paper. "
             "All other intents set needs_retrieval to false. The domain is LLMs, RAG, AI agents and "

@@ -20,6 +20,7 @@ from retrieval.sparse_index import search_sparse
 @dataclass
 class HybridSearcher:
     config: RetrievalConfig
+    paper_ids: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
         self._chunks: dict[str, dict] | None = None
@@ -35,7 +36,13 @@ class HybridSearcher:
             return {chunk["chunk_id"]: chunk for chunk in load_chunks(cfg.chunks_path)
                     if chunk["paper_id"] not in excluded}
 
-        return cached("chunks", (cfg.chunks_path,), (cfg.index_version, tuple(cfg.excluded_paper_ids)), read)
+        catalogue = cached("chunks", (cfg.chunks_path,), (cfg.index_version, tuple(cfg.excluded_paper_ids)), read)
+        if self.paper_ids is None:
+            return catalogue
+        # A scoped searcher lives for one pinned turn. Never modify the shared
+        # catalogue or populate the global snapshot cache for each selection.
+        self._chunks = {cid: row for cid, row in catalogue.items() if row["paper_id"] in self.paper_ids}
+        return self._chunks
 
     def reset(self) -> None:
         self._chunks = None
@@ -65,7 +72,7 @@ class HybridSearcher:
         papers = set(map(str, filters.get("paper_ids") or []))
         sections = {str(section).casefold() for section in filters.get("sections") or []}
         if not papers and not sections:
-            return set(self.chunks) if self.config.excluded_paper_ids else None
+            return set(self.chunks) if self.paper_ids is not None or self.config.excluded_paper_ids else None
         return {
             cid for cid, chunk in self.chunks.items()
             if (not papers or chunk["paper_id"] in papers)
@@ -132,6 +139,9 @@ class HybridSearcher:
     def rerank_candidates(self, query: str, candidates: list[dict], top_k: int | None = None,
                           *, evidence: bool = False) -> list[dict]:
         top_k = top_k or self.config.result_top_k
+        if self.paper_ids is not None:
+            candidates = [row for row in candidates if row["chunk_id"] in self.chunks
+                          and row["paper_id"] == self.chunks[row["chunk_id"]]["paper_id"]]
         by_id = {item["chunk_id"]: item for item in candidates}
         if not candidates:
             return []
@@ -147,7 +157,10 @@ class HybridSearcher:
             final = rank_evidence(query, by_id, list(raw_scores))
         else:
             final = blend_ranks(by_id, raw_scores) if hybrid else ranked
-        return [{**by_id[cid], "rerank_score": raw_scores[cid], "score": score} for cid, score in final[:top_k]]
+        ranked_hits = [{**by_id[cid], "rerank_score": raw_scores[cid], "score": score} for cid, score in final]
+        if self.paper_ids and not evidence:
+            return cover_comparison(query, ranked_hits, sorted(self.paper_ids), top_k)
+        return ranked_hits[:top_k]
 
     def search(self, query: str, top_k: int | None = None, *,
                mode: str = "hybrid_rerank", filters: dict | None = None,
@@ -166,7 +179,8 @@ class HybridSearcher:
             # Keep the user's original question for semantic scoring. The optional
             # English rendering is only for BM25, even when using the tool loop.
             ranked = self.rerank_candidates(query, candidates, len(candidates), evidence=True)
-            return cover_comparison(query, ranked, (filters or {}).get("paper_ids") or [], top_k)
+            targets = (filters or {}).get("paper_ids") or sorted(self.paper_ids or ())
+            return cover_comparison(query, ranked, targets, top_k)
         return candidates[:top_k]
 
     def passages(self, chunk_id: str, context: int = 0) -> list[dict]:

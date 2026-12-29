@@ -1,5 +1,5 @@
 import {$, notify} from './ui.js';
-import {state, read, write, workspaceKey} from './state.js';
+import {state, read, write, workspaceKey, paperScope} from './state.js';
 
 const key = id => workspaceKey('draft:' + (id || 'home'));
 
@@ -20,6 +20,7 @@ export function createComposer() {
   function hasDraft(id) { return !!read(key(id)); }
   function restore() {
     input.value = read(key(state.sessionId)) || '';
+    $('online-enabled').checked = !paperScope() && read('paperagent-online') === 'true';
     status.textContent = input.value ? '已恢复草稿' : '';
     resize();
   }
@@ -46,9 +47,12 @@ export function createComposer() {
     if (original === undefined || read(key(id)) === original) save(id, '');
     if (id === state.sessionId) restore();
   }
-  function update({changing, submitting, pending}) {
+  function update({changing, submitting, pending, unavailable}) {
     const busy = changing || submitting || pending;
-    $('send').disabled = input.disabled = $('online-enabled').disabled = busy;
+    input.disabled = busy;
+    $('send').disabled = busy || unavailable;
+    $('online-enabled').disabled = busy || !!paperScope();
+    $('change-scope').disabled = $('leave-scope').disabled = changing || submitting;
     $('new-session').disabled = $('delete-session').disabled = changing || submitting;
     $('composer-hint').textContent = changing ? '正在打开会话…' : busy ? '正在处理本轮问题…' : 'Enter 发送 · Shift + Enter 换行';
   }

@@ -1,6 +1,9 @@
 // Shared outline icons. Titles and accessible names live on the host controls.
 const strokes = {
   panel: 'M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1ZM9 4v16',
+  star: 'm12 2 3.03 6.3 6.97.93-5.1 4.85L18.2 21 12 17.64 5.8 21l1.3-6.92L2 9.23l6.97-.93Z',
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
+  refresh: 'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5M4 14a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
   plus: 'M5 12h14M12 5v14',
   close: 'm6 6 12 12M6 18 18 6',
   home: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',

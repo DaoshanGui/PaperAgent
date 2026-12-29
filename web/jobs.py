@@ -12,7 +12,7 @@ from time import monotonic
 from typing import Any
 
 from domain.execution import controlled_by
-from web.store import Store
+from web.store import ScopeUnavailable, Store
 from web.streaming import LiveJob
 
 log = logging.getLogger(__name__)
@@ -125,7 +125,7 @@ class Scheduler:
                     log.exception("Task %s failed", key)
                     message = (
                         str(exc)
-                        if kind != "chat" and isinstance(exc, ValueError)
+                        if isinstance(exc, ScopeUnavailable) or (kind != "chat" and isinstance(exc, ValueError))
                         else "任务执行失败，请查看启动网页服务的终端日志。"
                     )
                     job.end("error", error=message)

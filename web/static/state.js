@@ -7,6 +7,8 @@ export const state = {
   papers: [],
 };
 
+export const paperScope = () => state.sessions.find(s => s.id === state.sessionId)?.paper_ids;
+export const searchable = paper => !!paper?.indexed && paper.index_status !== 'stale';
 export const pending = job => ['queued', 'running'].includes(job.status);
 
 // A queued job may have a later neighbour that has already been cancelled.

@@ -10,7 +10,7 @@ from pipeline.session import compact_trace
 from web.session_store import persist, read_session
 from web.snapshots import encode
 
-VERSION = 2
+VERSION = 3
 
 INITIAL = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
@@ -84,6 +84,16 @@ CREATE TABLE damaged_facts (
 CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs(session_id);
 """
 
+ORGANIZATION = """
+ALTER TABLE sessions ADD COLUMN paper_ids TEXT;
+CREATE TABLE paper_organization (
+    paper_id TEXT PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,
+    category TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN (0,1))
+);
+"""
+
 
 def statements(db: sqlite3.Connection, script: str) -> None:
     # sqlite3.executescript implicitly commits pending transactions.
@@ -134,3 +144,6 @@ def migrate(db: sqlite3.Connection) -> None:
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("Workspace migration found invalid foreign keys")
         db.execute("PRAGMA user_version=2")
+    if version < 3:
+        statements(db, ORGANIZATION)
+        db.execute("PRAGMA user_version=3")

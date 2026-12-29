@@ -19,8 +19,9 @@ const {openPaper, openReference, hints} = createReader({
 });
 // Quick links are local even when automatic reading hints are enabled in the library.
 const previewPaper = (paper, options) => openPaper(paper, {...options, deferHints: true});
-const library = createLibrary({setView, openPaper, loadStatus, updated: () => chat.home.refresh()});
-const chat = createChat({setView, openPaper: previewPaper, openReference, showProfile, profileChanged, refreshLibrary: library.refresh});
+const library = createLibrary({setView, openPaper, loadStatus, updated: () => chat.refreshPapers(),
+  ask: ids => chat.newSession(ids)});
+const chat = createChat({setView, openPaper: previewPaper, openReference, showProfile, profileChanged, refreshLibrary: library.refresh, choose: library.choose});
 const nav = navigation({selectSession: chat.selectSession, openPaper: previewPaper});
 
 function setView(view) {

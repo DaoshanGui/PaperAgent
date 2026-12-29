@@ -18,10 +18,10 @@ from domain.execution import begin_commit, checkpoint
 from retrieval.config import RetrievalConfig
 from retrieval.manifest import index_status, write_manifest
 from retrieval.provenance import document_version
-from retrieval.snapshots import discard
+from retrieval.snapshots import cached, discard
 from web.documents import DocumentProcessor
 from web.library_sources import sync_sources
-from web.store import Store, dumps
+from web.store import ScopeUnavailable, Store, dumps
 
 
 def _snapshot_rows(db: Connection) -> list[Row]:
@@ -118,6 +118,28 @@ class IndexManager:
             self._set_coverage(db, indexed - stale)
         self.stale = stale
         self.skipped = set(expected) - indexed
+
+    def require_scope(self, ids: list[str], *, pinned: RetrievalConfig | None = None) -> None:
+        """Check before enqueueing and check the actual snapshot again at execution."""
+        config = pinned or self.config
+        with self.store.connect() as db:
+            ready = {row[0] for row in db.execute("SELECT id FROM papers WHERE indexed=1")}
+        ready.difference_update(config.excluded_paper_ids)
+        if pinned is not None:
+            # Reuse the validation for unchanged files, never for a different
+            # selection or index generation's database/exclusion state.
+            paths = (
+                pinned.manifest_path, pinned.chunks_path, pinned.papers_meta_path,
+                pinned.dense_index_path, pinned.dense_ids_path, pinned.sparse_index_path,
+            )
+            coverage = cached(
+                "verified-coverage", paths,
+                (pinned.index_version, pinned.dense_model, pinned.random_seed),
+                lambda: frozenset(index_status(pinned)["paper_ids"]),
+            )
+            ready.intersection_update(coverage)
+        if not ids or len(set(ids)) != len(ids) or not ready.issuperset(ids):
+            raise ScopeUnavailable("所选论文已不可检索，请更新索引或重新选择论文。")
 
     @contextmanager
     def reader(self) -> Iterator[RetrievalConfig]:

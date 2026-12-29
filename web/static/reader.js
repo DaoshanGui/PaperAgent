@@ -2,7 +2,7 @@ import {notebook, selectionAnchors, endOf} from './notes.js';
 import {readingHints} from './profile.js';
 import {pdfViewport} from './viewport.js';
 import {rememberRead} from './home.js';
-import {state} from './state.js';
+import {state, paperScope} from './state.js';
 import {$, el, api, action, notify} from './ui.js';
 
 export function createReader({setView, insert, changed: layoutChanged, closed}) {
@@ -243,6 +243,10 @@ export function createReader({setView, insert, changed: layoutChanged, closed}) 
     if (!selectedPassage || !readerPaper) return;
     if ($('question').disabled) {
       $('reader-hint').textContent = '请等待当前问题处理完成，或在新会话中提问。';
+      return;
+    }
+    if (paperScope() && !paperScope().includes(readerPaper.id)) {
+      $('reader-hint').textContent = '这篇论文不在当前会话范围内，请在论文库重新选择或新建会话。';
       return;
     }
     if (selectedPassage.length > 9000) {

@@ -26,6 +26,19 @@ class SessionWindow:
     damaged: list[int]
 
 
+def paper_scope(row: sqlite3.Row) -> list[str] | None:
+    """Only SQL NULL is unrestricted. Keep damaged sessions readable but fail closed."""
+    if row["paper_ids"] is None:
+        return None
+    try:
+        values = json.loads(row["paper_ids"])
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(values, list) or not all(isinstance(i, str) and i.strip() for i in values):
+        return []
+    return values if len(set(values)) == len(values) else []
+
+
 def read_session(db: sqlite3.Connection, row: sqlite3.Row, *, recent: bool) -> SessionWindow:
     sid, revision = row["id"], row["revision"]
     state = validate_state(json.loads(row["state"]))
@@ -128,6 +141,8 @@ def save_turn(
 def check_session(db: sqlite3.Connection, row: sqlite3.Row) -> list[str]:
     sid = row["id"]
     issues: list[str] = []
+    if paper_scope(row) == []:
+        issues.append("invalid_paper_scope")
     try:
         saved = read_session(db, row, recent=False)
     except (TypeError, ValueError):

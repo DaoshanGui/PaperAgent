@@ -13,6 +13,18 @@ from web import session_store
 from web.migrations import migrate
 
 
+class ScopeUnavailable(ValueError):
+    """The session's saved selection can no longer be used for research."""
+
+
+def _header(row):
+    result = {"id": row["id"], "title": row["title"]}
+    ids = session_store.paper_scope(row)
+    if ids is not None:
+        result["paper_ids"] = ids
+    return result
+
+
 class ProfileChanged(ValueError):
     """An editor saved against an older version of this field."""
 
@@ -54,9 +66,9 @@ class Store:
     def sessions(self):
         with self.connect() as db:
             return [
-                dict(r)
+                {**_header(r), "created_at": r["created_at"]}
                 for r in db.execute(
-                    "SELECT id,title,created_at FROM sessions ORDER BY created_at DESC,rowid DESC"
+                    "SELECT id,title,created_at,paper_ids FROM sessions ORDER BY created_at DESC,rowid DESC"
                 )
             ]
 
@@ -113,10 +125,15 @@ class Store:
             )
             return self._profile(db)
 
-    def create_session(self):
+    def create_session(self, paper_ids=None):
         session = {"id": uuid4().hex, "title": "新会话"}
+        if paper_ids is not None:
+            session["paper_ids"] = paper_ids
         with self.connect() as db:
-            db.execute("INSERT INTO sessions(id,title) VALUES (?,?)", tuple(session.values()))
+            db.execute(
+                "INSERT INTO sessions(id,title,paper_ids) VALUES (?,?,?)",
+                (session["id"], session["title"], dumps(paper_ids) if paper_ids is not None else None),
+            )
         return session
 
     @staticmethod
@@ -144,7 +161,7 @@ class Store:
     def session_header(self, session_id):
         with self.connect() as db:
             row = self._row(db, session_id)
-            return {"id": row["id"], "title": row["title"]}
+            return _header(row)
 
     def save_turn(self, saved, job, state, trace, public):
         with self.connect() as db:

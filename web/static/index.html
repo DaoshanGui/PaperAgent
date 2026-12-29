@@ -6,6 +6,7 @@
   <title>PaperAgent · 论文工作台</title>
   <link rel="stylesheet" href="/assets/style.css">
   <link rel="stylesheet" href="/assets/workbench.css">
+  <link rel="stylesheet" href="/assets/library.css">
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -52,6 +53,11 @@
       </div>
       <div id="conversation" class="conversation" aria-live="polite"></div>
       <form id="composer" class="composer">
+        <div id="scope-bar" hidden>
+          <details id="scope-detail"><summary id="scope-summary"></summary><ol id="scope-list"></ol></details>
+          <button id="change-scope" type="button" class="text-link">换论文</button>
+          <button id="leave-scope" type="button" class="text-link">全库提问</button>
+        </div>
         <label class="sr-only" for="question">输入问题</label>
         <textarea id="question" rows="2" maxlength="12000" placeholder="提出问题，或比较几篇论文的研究方法…" required disabled></textarea>
         <div class="composer-bottom">
@@ -76,11 +82,42 @@
       </div>
     </section>
     <section id="library-view" class="library-view" hidden>
-      <div class="library-intro"><div><h2>让论文留在你的工作空间</h2><p>保留原始文件，在回答中查看引用，随时回到全文。</p></div><button id="rollback" class="secondary" hidden>回滚索引</button><button id="rebuild" class="secondary">更新检索索引</button></div>
-      <label id="dropzone" class="dropzone" for="upload"><strong>＋ 导入文档</strong><span>选择或拖入 PDF、Markdown、TXT · 单个文件最多 50 MB</span><input id="upload" type="file" accept=".pdf,.md,.txt" multiple></label>
-      <div class="library-toolbar"><h3 id="library-heading">全部文档</h3><label><span class="sr-only">按标题搜索论文</span><input id="paper-search" type="search" placeholder="按标题搜索…"></label></div>
-      <div id="import-jobs" aria-live="polite"></div>
-      <ol id="paper-list" class="paper-list"></ol>
+      <div class="library-content">
+        <div class="library-intro">
+          <div><h2>我的文献</h2><p>勾选已加入检索的论文，在所选原文中提问。</p></div>
+          <div class="index-actions">
+            <button id="rollback" class="text-link" hidden>回滚索引</button>
+            <button id="rebuild" class="secondary" data-icon="refresh">更新检索索引</button>
+          </div>
+        </div>
+        <label id="dropzone" class="dropzone" for="upload">
+          <strong data-icon="upload">导入文档</strong>
+          <span>点击选择或拖入 PDF、Markdown、TXT · 每份不超过 50 MB</span>
+          <input id="upload" type="file" accept=".pdf,.md,.txt" multiple>
+        </label>
+        <div id="import-jobs" aria-live="polite"></div>
+        <div class="library-filters" role="search" aria-label="筛选论文">
+          <label class="paper-search" data-icon="search"><input id="paper-search" type="search" aria-label="搜索论文、作者、分类或标签" placeholder="搜索标题、作者、分类或标签"></label>
+          <select id="filter-category" aria-label="筛选分类"><option value="">全部分类</option></select>
+          <select id="filter-tag" aria-label="筛选标签"><option value="">全部标签</option></select>
+          <select id="filter-status" aria-label="筛选检索状态">
+            <option value="">全部状态</option><option value="ready">可检索</option><option value="pending">待更新索引</option><option value="skipped">无法检索</option>
+          </select>
+          <button id="filter-favorite" class="secondary" aria-pressed="false" data-icon="star">只看收藏</button>
+        </div>
+        <div id="active-tags" class="chips"></div>
+        <div class="library-toolbar">
+          <label><input type="checkbox" id="select-filtered">全选可检索</label>
+          <span id="library-heading" role="status"></span>
+          <button id="reset-filters" class="text-link" hidden>重置筛选</button>
+        </div>
+        <ol id="paper-list" class="paper-list"></ol>
+        <div id="selection-bar" hidden>
+          <details id="selection-detail"><summary id="selection-count"></summary><ol id="selected-papers"></ol></details>
+          <button id="clear-selection" class="text-link">清空</button>
+          <button id="ask-papers" class="primary" data-icon="arrow">在所选论文中提问</button>
+        </div>
+      </div>
     </section>
     <section id="profile-view" class="profile-view" hidden>
       <h2>长期记忆</h2>
@@ -118,6 +155,22 @@
     <div id="matches"></div>
   </dialog>
   <div id="citation-preview" role="tooltip" hidden></div>
+  <dialog id="paper-editor" aria-labelledby="editor-heading">
+    <form id="organization-form">
+      <header><h2 id="editor-heading">整理论文</h2><button type="button" class="icon-button" id="close-editor" aria-label="关闭整理" data-icon="close"></button></header>
+      <p id="editor-paper"></p>
+      <label for="edit-category">分类</label>
+      <input id="edit-category" list="category-options" maxlength="48" placeholder="选择已有分类，或输入新分类" autocomplete="off">
+      <datalist id="category-options"></datalist>
+      <label for="edit-tags">标签</label>
+      <div id="tag-editor" class="chips"></div>
+      <input id="edit-tags" placeholder="用逗号或回车添加标签" autocomplete="off" aria-describedby="tag-help">
+      <small id="tag-help">最多 20 个标签，每个不超过 32 字。</small>
+      <div id="tag-options" class="chips"></div>
+      <p id="editor-error" role="alert" class="error"></p>
+      <footer><button type="button" id="cancel-editor" class="secondary">取消</button><button class="primary" id="save-editor" type="submit">保存</button></footer>
+    </form>
+  </dialog>
   <dialog id="note-dialog">
     <form id="note-form">
       <h2>论文笔记</h2><p id="note-paper"></p>

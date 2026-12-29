@@ -1,37 +1,27 @@
 import {$, el, notify, api, action} from './ui.js';
 import {state, pending} from './state.js';
+import {createCollection} from './collection.js';
 import {watchJob, cancelButton} from './jobs.js';
 
-export function createLibrary({setView, openPaper, loadStatus, updated}) {
+export function createLibrary({setView, openPaper, loadStatus, updated, ask}) {
   const streams = new Map();
   let revision = 0;
   let paperRequest = 0;
+  const collection = createCollection({openPaper, ask, saved(data) {
+    // Ignore any earlier GET that could roll this edit back in the UI.
+    paperRequest++;
+    const current = state.papers.find(p => p.id === data.id);
+    if (current) Object.assign(current, data);
+    collection.refresh();
+  }});
   async function loadPapers(refreshHome = true) {
     const request = ++paperRequest;
     const data = await api('/api/papers');
     if (request !== paperRequest) return;
     state.papers = data;
     $('paper-count').textContent = state.papers.length;
-    renderPapers();
+    collection.refresh();
     if (refreshHome) updated();
-  }
-  function renderPapers() {
-    const search = $('paper-search').value.trim().toLocaleLowerCase();
-    const filtered = state.papers.filter(p => p.title.toLocaleLowerCase().includes(search));
-    $('library-heading').textContent = `全部文档 · ${state.papers.length}`;
-    $('paper-list').replaceChildren(...filtered.map((paper) => {
-      const card = el('li', 'paper-card');
-      const meta = el('div', 'paper-meta');
-      const indexState = paper.index_status === 'stale' ? '原文已变化，暂停检索'
-        : paper.indexed ? '已加入检索' : !paper.has_text ? '缺少正文'
-        : paper.index_status === 'skipped' ? '无有效段落' : '未加入检索';
-      meta.append(el('span', '', paper.format.toUpperCase() || '原文未下载'), el('span', '', indexState));
-      const open = el('button', 'secondary', paper.has_original ? '阅读原文 ↗' : '查看来源 ↗');
-      open.onclick = action(() => openPaper(paper));
-      card.append(meta, el('h3', '', paper.title), el('p', '', [paper.venue, paper.published].filter(Boolean).join(' · ') || '本地文档'), open);
-      return card;
-    }));
-    if (!filtered.length) $('paper-list').append(el('li', 'empty', search ? '没有匹配的论文。' : '论文库还是空的。导入第一份文档，或按 README 下载示例论文后点击“更新检索索引”。'));
   }
   async function refresh() {
     await Promise.all([loadPapers(), loadStatus()]);
@@ -77,7 +67,6 @@ export function createLibrary({setView, openPaper, loadStatus, updated}) {
   }
   $('show-library').onclick = action(async () => { setView('library'); await loadLibraryJobs(); });
   window.addEventListener('focus', action(() => state.activeView === 'library' && loadLibraryJobs()));
-  $('paper-search').oninput = renderPapers;
   $('upload').onchange = action(event => importFiles([...event.target.files]));
   $('dropzone').ondragover = (event) => { event.preventDefault(); $('dropzone').classList.add('drag'); };
   $('dropzone').ondragleave = () => $('dropzone').classList.remove('drag');
@@ -93,5 +82,9 @@ export function createLibrary({setView, openPaper, loadStatus, updated}) {
     try { await api('/api/library/index', {method: 'POST'}); }
     finally { await loadLibraryJobs(); }
   });
-  return {refresh, loadPapers};
+  function choose(ids) {
+    collection.select(ids);
+    $('show-library').click();
+  }
+  return {refresh, loadPapers, choose};
 }

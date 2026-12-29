@@ -128,8 +128,38 @@ class DocumentStore:
 
     def papers(self) -> list[dict[str, Any]]:
         with self.store.connect() as db:
-            rows = db.execute("SELECT * FROM papers ORDER BY rowid DESC").fetchall()
-        return [self.public_paper(row) for row in rows]
+            rows = db.execute(
+                """SELECT p.id, p.metadata, p.original, p.indexed,
+                          trim(p.text, char(9,10,13,32)) != '' AS has_text,
+                          o.category, o.tags, o.favorite
+                   FROM papers p LEFT JOIN paper_organization o ON p.id=o.paper_id
+                   ORDER BY p.rowid DESC"""
+            ).fetchall()
+        return [{**self.public_paper(row), **self._organization(row)} for row in rows]
+
+    @staticmethod
+    def _organization(row: Row) -> dict[str, Any]:
+        return {
+            "category": row["category"] or "",
+            "tags": json.loads(row["tags"] or "[]"),
+            "favorite": bool(row["favorite"]),
+        }
+
+    def organize(self, paper_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        # A favorite toggle and an open editor may be saved in either order.
+        # Keep personal fields out of paper metadata and index snapshots.
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM papers WHERE id=?", (paper_id,)).fetchone():
+                raise KeyError(paper_id)
+            db.execute("INSERT OR IGNORE INTO paper_organization(paper_id) VALUES (?)", (paper_id,))
+            row = db.execute("SELECT * FROM paper_organization WHERE paper_id=?", (paper_id,)).fetchone()
+            data = {**self._organization(row), **changes}
+            db.execute(
+                "UPDATE paper_organization SET category=?, tags=?, favorite=? WHERE paper_id=?",
+                (data["category"], dumps(data["tags"]), data["favorite"], paper_id),
+            )
+        return {"id": paper_id, **data}
 
     def reader_source(self, paper_id: str) -> Row:
         """Fetch just the original file reference, independent of full extracted text."""
@@ -151,6 +181,7 @@ class DocumentStore:
     @staticmethod
     def public_paper(row: Row) -> dict[str, Any]:
         meta = json.loads(row["metadata"])
+        has_text = bool(row["has_text"]) if "has_text" in row.keys() else bool(row["text"].strip())
         return {
             "id": row["id"],
             "title": meta.get("title", row["id"]),
@@ -162,12 +193,8 @@ class DocumentStore:
             ),
             "format": Path(row["original"]).suffix[1:] if row["original"] else "",
             "has_original": bool(row["original"]),
-            "has_text": bool(row["text"].strip()),
-            "document_status": "parsed"
-            if row["text"].strip()
-            else "empty"
-            if row["original"]
-            else "missing_source",
+            "has_text": has_text,
+            "document_status": "parsed" if has_text else "empty" if row["original"] else "missing_source",
             "indexed": bool(row["indexed"]),
         }
 

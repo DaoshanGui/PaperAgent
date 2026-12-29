@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const base = process.argv[2];
 const measureOnly = process.argv.includes('--measure');
 const workbench = require('./workbench.cjs');
+const library = require('./library.cjs');
 const sessionDetail = /^\/api\/sessions\/[^/?]+$/;
 
 async function inspectReader(page, requests) {
@@ -13,7 +14,7 @@ async function inspectReader(page, requests) {
   await page.waitForTimeout(4200);
   const idleRequests = requests.filter(p => p.startsWith('/api/')).length;
   await page.locator('#show-library').click();
-  await page.locator('.paper-card').filter({hasText: 'Long report'}).locator('button').click();
+  await page.locator('.paper-card').filter({hasText: 'Long report'}).locator('.open-paper').click();
   const reader = page.locator('#reader-content');
   const stats = () => reader.evaluate(el => ({
     pages: el.querySelectorAll('.source-page').length,
@@ -183,6 +184,7 @@ async function main() {
       await inspectProfileShortcut(page);
       await workbench.navigationAndDrafts(page, base, requests);
       await workbench.storageFailure(browser, base);
+      await library(page, base, ask, releaseGrounding);
     }
     assert.deepEqual(errors, []);
   } finally {

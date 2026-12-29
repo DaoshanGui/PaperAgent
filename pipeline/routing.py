@@ -67,6 +67,7 @@ class RequestRouter:
     online_enabled: bool
     can_import: bool
     entity_rows: Callable[[], Iterable[Mapping[str, Any]]] | None = None
+    scoped: bool = False
 
     def route(
         self,
@@ -132,7 +133,11 @@ class RequestRouter:
         if not self.online_enabled and (
             source in {"web", "both"} or request.get("import_requested")
         ):
-            unavailable = "当前是本地模式。请打开输入框旁的“联网模式”开关，再发送这条请求。本次没有搜索网络或下载文献。"
+            unavailable = (
+                "此会话只查所选论文。如需联网查找或导入文献，请新建普通会话。"
+                if self.scoped
+                else "当前是本地模式。请打开输入框旁的“联网模式”开关，再发送这条请求。本次没有搜索网络或下载文献。"
+            )
         elif self.online_enabled and request.get("import_requested") and not self.can_import:
             unavailable = "请在网页工作台使用自动导入功能。本次没有下载或导入文献。"
         elif request.get("import_requested") and nlu.get("request_type") != "paper_discovery":
@@ -159,6 +164,8 @@ class RequestRouter:
             return Route("direct", nlu, reflection)
         if nlu.get("request_type") == "paper_discovery":
             return Route("catalogue", nlu)
+        if self.scoped and nlu["intent"] in {"new_search", "follow_up"}:
+            nlu = {**nlu, "needs_retrieval": True, "knowledge_mode": "paper"}
         if (
             self.entity_rows is not None
             and nlu["intent"] in {"new_search", "follow_up"}

@@ -137,7 +137,6 @@ kbd { font-size: 11px; line-height: 17px; font-family: inherit; padding: 0 4px; 
   #search-all { border-color: transparent; background: transparent; padding: 10px; }
   #search-all span, #search-all kbd { display: none; }
   #search-all .icon { width: 19px; height: 19px; }
-  .library-intro { flex-wrap: wrap; }
   .welcome img { width: 28%; }
   .welcome h2 { font-size: 26px; }
   .activity { column-gap: 16px; }
@@ -174,8 +173,6 @@ kbd { font-size: 11px; line-height: 17px; font-family: inherit; padding: 0 4px; 
   .citation { min-width: 30px; line-height: 2; vertical-align: baseline; }
   .reference { flex-basis: 100%; }
   .stage-head { flex-wrap: wrap; }
-  .library-view { padding: 16px; }
-  .library-toolbar { flex-wrap: wrap; }
   .dropzone { flex-direction: column; gap: 8px; }
 }
 @media (max-height: 520px) {

@@ -1,5 +1,5 @@
 import {$, el, api, action} from './ui.js';
-import {state, read, write, workspaceKey} from './state.js';
+import {state, read, write, workspaceKey, paperScope, searchable} from './state.js';
 import {icon} from './icons.js';
 
 function recentReads() {
@@ -37,14 +37,18 @@ export function createHome({openPaper, selectSession, insert}) {
   $('all-papers').onclick = $('corpus-status').onclick = library;
   let revision = 0;
   function papers() {
-    const lookup = id => state.papers.find(p => p.id === id);
+    const ids = paperScope();
+    const selected = ids && new Set(ids);
+    const available = selected ? state.papers.filter(p => selected.has(p.id)) : state.papers;
+    const lookup = id => available.find(p => p.id === id);
     const history = recentReads().filter(r => lookup(r.id)?.has_original);
     const recent = history.map(r => lookup(r.id));
-    const indexed = [...new Set([...recent, ...state.papers])].filter(
-      p => p.indexed && p.index_status !== 'stale' && p.title.trim()
+    const indexed = [...new Set([...recent, ...available])].filter(
+      p => searchable(p) && p.title.trim()
     );
     const [first, second] = indexed;
-    $('welcome-hint').textContent = first ? '从论文库查找依据，沿着引用回到原文。'
+    document.querySelector('.welcome h2').textContent = ids ? '想了解哪些内容？' : '今天想研究什么？';
+    $('welcome-hint').textContent = ids ? '本会话只查所选原文，追问时沿用相同范围。' : first ? '从论文库查找依据，沿着引用回到原文。'
       : state.papers.length ? '更新论文库索引后，就可以围绕原文提问。' : '导入第一篇论文，开始阅读、提问和做笔记。';
     const suggestions = $('suggestions');
     suggestions.replaceChildren();
@@ -69,17 +73,19 @@ export function createHome({openPaper, selectSession, insert}) {
     }
     suggestions.hidden = !suggestions.children.length;
     $('all-papers').hidden = !state.papers.length;
-    $('reading-heading').replaceChildren(icon(history.length ? 'clock' : 'books'), history.length ? '最近阅读' : '论文库');
+    $('all-papers').textContent = ids ? '换论文 ↗' : '全部论文 ↗';
+    $('all-papers').onclick = ids ? () => $('change-scope').click() : library;
+    $('reading-heading').replaceChildren(icon(!ids && history.length ? 'clock' : 'books'), ids ? '已选论文' : history.length ? '最近阅读' : '论文库');
     const list = $('recent-papers');
     list.replaceChildren();
-    for (const paper of history.length ? recent : state.papers.slice(0, 3)) {
+    for (const paper of ids ? available : history.length ? recent : available.slice(0, 3)) {
       const saved = history.find(r => r.id === paper.id);
       const meta = [paper.format.toUpperCase(), saved ? '第 ' + saved.page + ' 页'
         : indexed.includes(paper) ? '已加入检索' : paper.has_original ? '未加入检索' : '查看来源'];
       list.append(entry('paper', paper.title, meta.filter(Boolean).join(' · '),
         () => openPaper(paper, {resume: saved})));
     }
-    if (!list.children.length) list.append(entry('plus', '导入第一篇论文', '支持 PDF、Markdown 和 TXT', library));
+    if (!list.children.length && !ids) list.append(entry('plus', '导入第一篇论文', '支持 PDF、Markdown 和 TXT', library));
   }
 
   function resume() {
@@ -87,7 +93,7 @@ export function createHome({openPaper, selectSession, insert}) {
     const eligible = s => s.id !== state.sessionId && s.title !== '新会话';
     const session = state.sessions.find(s => s.id === last && eligible(s)) || state.sessions.find(eligible);
     const button = $('resume');
-    button.hidden = !session;
+    button.hidden = !session || !!paperScope();
     if (!session) return;
     button.replaceChildren(icon('chat'), '继续上次会话', el('span', '', session.title), icon('arrow'));
     button.onclick = action(() => selectSession(session.id));
@@ -119,7 +125,8 @@ export function createHome({openPaper, selectSession, insert}) {
     if (!$('chat-view').classList.contains('is-home') || state.activeView !== 'chat') return;
     papers();
     resume();
-    notes();
+    if (paperScope()) revision++;
+    else notes();
   }
   return {refresh, resume};
 }

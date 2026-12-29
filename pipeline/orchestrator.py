@@ -163,13 +163,24 @@ class ResearchPipeline:
             self.budget = TurnBudget(self.runtime_config.get("agent_budget", {}))
             client = BudgetedClient(client, self.budget)
         self.stage_client = client
-        self.online_enabled = self.runtime_config.get("online_enabled", False) is True
+        scope = self.runtime_config.get("paper_scope")
+        self.paper_scope = None
+        if scope is not None:
+            if not isinstance(scope, (list, tuple)) or not scope or not all(
+                isinstance(item, str) and item.strip() for item in scope
+            ):
+                raise ValueError("Invalid paper scope")
+            if searcher is not None:
+                raise ValueError("A scoped request must use its own index reader")
+            self.paper_scope = frozenset(scope)
+            searcher = HybridSearcher(self.config, paper_ids=self.paper_scope)
+        self.online_enabled = scope is None and self.runtime_config.get("online_enabled", False) is True
         self.literature = literature or ArxivSearch()
-        self.paper_importer = paper_importer
+        self.paper_importer = paper_importer if scope is None else None
         self.profile_store = None
         self.searcher = searcher if searcher is not None else HybridSearcher(self.config)
-        self.guardrails = GuardrailsStage(client)
-        self.nlu = NLUStage(client, planning=self.budget is not None)
+        self.guardrails = GuardrailsStage(client, scoped=scope is not None)
+        self.nlu = NLUStage(client, planning=self.budget is not None, scoped=scope is not None)
         self.refiner = None
         self.evidence_loop = None
         ranking = self.runtime_config.get("ranking", "hybrid_rerank")
@@ -207,6 +218,7 @@ class ResearchPipeline:
                 for line in self.config.papers_meta_path.read_text(encoding="utf-8").splitlines()
                 if line.strip()
                 for paper in [json.loads(line)]
+                if self.paper_scope is None or paper["paper_id"] in self.paper_scope
             }
         return titles
 
@@ -299,7 +311,7 @@ class ResearchPipeline:
             )
         assert self.refiner is not None
         return self.refiner.collect(
-            trace, nlu["standalone_query"], nlu.get("sparse_query_en"), context=context
+            trace, nlu["standalone_query"], nlu.get("sparse_query_en") or None, context=context
         )
 
     @staticmethod
@@ -359,6 +371,7 @@ class ResearchPipeline:
         router = RequestRouter(
             self.guardrails, self.nlu, self.online_enabled, self.paper_importer is not None,
             entity_rows=(lambda: self.searcher.chunks.values()) if self.budget else None,
+            scoped=self.paper_scope is not None,
         )
         route = router.route(user_message, history, memory_context, trace, self._execute)
         nlu = route.nlu
