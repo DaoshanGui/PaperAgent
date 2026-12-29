@@ -12,6 +12,7 @@ import {icon} from './icons.js';
 document.body.replaceChildren($('workspace-shell').content);
 for (const node of document.querySelectorAll('[data-icon]')) node.prepend(icon(node.dataset.icon));
 
+document.addEventListener('click', event => event.target.closest('[data-dismiss]')?.closest('dialog')?.close());
 let profileRequest = 0;
 const editor = profileEditor({api, el, action, changed: profileChanged});
 const noteActions = createNoteActions((paper, change) => {
@@ -43,6 +44,7 @@ function setView(view) {
   const current = view === 'chat' && state.sessionId;
   $('page-title').textContent = (current && state.sessions.find(s => s.id === current)?.title) || titles[view];
   $('delete-session').hidden = !current;
+  $('edit-session').hidden = !current;
   $('session-metrics').open = false;
   $('session-metrics').hidden = !current || !$('session-metrics-content').children.length;
   $('corpus-status').hidden = !!current;

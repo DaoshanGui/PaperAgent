@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/assets/notes.css">
   <link rel="stylesheet" href="/assets/knowledge.css">
   <link rel="stylesheet" href="/assets/research.css">
+  <link rel="stylesheet" href="/assets/suite.css">
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -32,7 +33,7 @@
       <button id="show-notes" class="nav-button" data-icon="note">笔记中心</button>
       <button id="show-profile" class="nav-button" data-icon="user">个人档案</button>
     </nav>
-    <div class="sidebar-label">最近会话</div>
+    <div class="sidebar-label"><span id="list-heading">最近会话</span><button id="archives">已归档</button></div>
     <ol id="session-list" class="session-list"></ol>
     <div class="sidebar-footer"><span class="model-icon" data-icon="model"></span><div>问答模型<small id="model-label">正在连接…</small></div></div>
   </aside>
@@ -47,6 +48,7 @@
         <summary id="session-metrics-summary" data-icon="chart" aria-label="会话用量与上下文">会话用量</summary>
         <div id="session-metrics-content"></div>
       </details>
+      <button id="edit-session" class="secondary" hidden>整理</button>
       <button id="delete-session" class="icon-button" data-icon="trash" aria-label="删除会话" title="删除会话" hidden></button>
     </header>
     <div id="notice" class="notice" role="alert" hidden></div>
@@ -55,6 +57,7 @@
         <div><h2>今天想研究什么？</h2><p id="welcome-hint">从论文库查找依据，沿着引用回到原文。</p></div>
         <img src="/assets/landscape.svg" alt="">
       </div>
+      <button id="older-turns" class="secondary" hidden>加载更早的问答</button>
       <div id="conversation" class="conversation" aria-live="polite"></div>
       <form id="composer" class="composer">
         <div id="scope-bar" hidden>
@@ -229,6 +232,14 @@
         <button class="primary" data-format="markdown" data-icon="download">Markdown</button>
       </div>
     </footer>
+  </dialog>
+  <dialog class="panel" id="session-settings" aria-label="整理会话">
+    <form id="session-edit"><h2>整理会话</h2>
+      <label>名称 <input required maxlength="120" id="session-title"></label>
+      <label><input type="checkbox" id="session-pin"> 置顶</label>
+      <label><input type="checkbox" id="session-archive"> 归档</label>
+      <div class="actions"><button type="button" data-dismiss>取消</button><button class="primary">保存</button></div>
+    </form>
   </dialog>
   <dialog id="finder" aria-label="搜索论文、会话和笔记">
     <div><span data-icon="search"></span><input id="finder-query" type="search" aria-label="搜索原文、历史问答和笔记" placeholder="搜索原文、历史问答和笔记…" maxlength="300" autocomplete="off">

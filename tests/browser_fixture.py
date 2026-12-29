@@ -148,7 +148,9 @@ def main():
                 time.sleep(0.05)
             else:
                 raise RuntimeError("Local fixture did not start")
-            script = Path(__file__).with_name("browser.cjs")
+            script = Path(__file__).with_name(
+                "suite.cjs" if "--suite" in sys.argv else "browser.cjs"
+            )
             subprocess.run(["node", str(script), url, *sys.argv[1:]], check=True, timeout=100)
         finally:
             server.should_exit = True

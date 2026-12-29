@@ -58,12 +58,37 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
     composer.resize();
     if (empty) home.refresh();
   }
+  let archived = false;
+  $('archives').onclick = () => {
+    archived = !archived;
+    renderSessions();
+  };
+  $('edit-session').onclick = () => {
+    const current = state.sessions.find(s => s.id === state.sessionId);
+    if (!current) return;
+    $('session-title').value = current.title;
+    $('session-pin').checked = !!current.pinned;
+    $('session-archive').checked = !!current.archived;
+    $('session-settings').showModal();
+  };
+  $('session-edit').onsubmit = action(async event => {
+    event.preventDefault();
+    const title = $('session-title').value.trim();
+    if (!title) return $('session-title').focus();
+    const edit = {title, pinned: $('session-pin').checked, archived: $('session-archive').checked};
+    await api('/api/sessions/' + state.sessionId, {method:'PATCH', body:JSON.stringify(edit)});
+    $('session-settings').close();
+    await loadSessions();
+  });
   function renderSessions() {
-    $('session-list').replaceChildren(...state.sessions.map(s => {
+    $('archives').textContent = archived ? '最近会话' : '已归档';
+    $('list-heading').textContent = archived ? '已归档' : '最近会话';
+    const visible = state.sessions.filter(s => !!s.archived === archived);
+    $('session-list').replaceChildren(...visible.map(s => {
       const item = el('li');
       const selected = s.id === state.sessionId;
       const button = el('button', selected ? 'selected' : '');
-      button.append(icon(s.paper_ids ? 'books' : 'chat'), el('span', '', s.title));
+      button.append(icon(s.paper_ids ? 'books' : 'chat'), el('span', '', (s.pinned ? '置顶 · ' : '') + s.title));
       if (s.paper_ids) button.append(el('small', 'scope-count', s.paper_ids.length + ' 篇'));
       button.title = s.title;
       if (!selected && composer.hasDraft(s.id)) button.append(el('small', 'has-draft', '草稿'));
@@ -72,7 +97,7 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
       item.append(button);
       return item;
     }));
-    if (!state.sessions.length) $('session-list').append(el('li', 'empty', '发送问题后，会话会显示在这里。'));
+    if (!visible.length) $('session-list').append(el('li', 'empty', archived ? '还没有归档的会话。' : '发送问题后，会话会显示在这里。'));
     const active = state.sessions.find(s => s.id === state.sessionId);
     if (active && state.activeView === 'chat') $('page-title').textContent = active.title;
     home.resume();
@@ -93,6 +118,7 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
     write(workspaceKey('session'), id || 'home');
     if (id && state.sessions.some(s => s.id === id && s.title !== '新会话')) write(workspaceKey('last'), id);
     turns = [];
+    $('older-turns').hidden = true;
     $('chat-view').scrollTop = 0;
     $('conversation').replaceChildren();
     renderSessionMetrics(null);
@@ -108,7 +134,7 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
     updateComposer();
     try {
       activate(id);
-      if (id) await Promise.all([loadConversation(true), loadSessions()]);
+      if (id) await Promise.all([loadConversation(true, !!jobId), loadSessions()]);
       if (jobId && state.sessionId === id) {
         const turn = [...$('conversation').children].find(node => node.dataset.jobId === jobId);
         if (turn) {
@@ -226,16 +252,33 @@ export function createChat({setView, openPaper, openReference, showProfile, prof
     }
   }
 
-  async function loadConversation(initial = false) {
+  $('older-turns').onclick = action(async () => {
+    const id = state.sessionId, first = turns[0]?.id, button = $('older-turns');
+    if (!id || !first || button.disabled) return;
+    button.disabled = true;
+    try {
+      const data = await api('/api/sessions/' + id + '?limit=40&before=' + encodeURIComponent(first));
+      if (state.sessionId !== id || first !== turns[0]?.id) return;
+      const list = $('conversation'), top = list.scrollTop, height = list.scrollHeight;
+      const nodes = data.turns.map(turn => renderTurn(turn));
+      conversationRequest++;
+      turns.unshift(...data.turns);
+      list.prepend(...nodes);
+      list.scrollTop = top + list.scrollHeight - height;
+      button.hidden = !data.older;
+    } finally { button.disabled = false; }
+  });
+  async function loadConversation(initial = false, jump = false) {
     if (!state.sessionId) return;
     const selected = state.sessionId;
     const request = ++conversationRequest;
     const count = initial ? 0 : stablePrefix(turns);
     const cursor = count ? turns[count - 1].id : '';
-    const data = await api('/api/sessions/' + selected + (initial ? '' : '?after=' + cursor));
+    const data = await api('/api/sessions/' + selected + (initial ? (jump ? '' : '?limit=40') : '?after=' + cursor));
     if (selected !== state.sessionId || request !== conversationRequest) return;
     const list = $('conversation');
     const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 100;
+    if (initial) $('older-turns').hidden = !data.older;
     const old = turns.slice(count);
     if (initial || !turns.length) list.replaceChildren();
     for (const [index, job] of data.turns.entries()) {

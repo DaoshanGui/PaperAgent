@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from web.note_export import export_document
 from web.note_labels import Color, Topic, TopicChange, assign_topic, topics
 from web.presentation import public_url
+from web.local_search import candidates
 from web.search_text import fold
 from web.store import Store
 
@@ -118,6 +119,9 @@ class NoteQuery:
             titles = {pid: fold(p["title"]) for pid, p in self.papers.items()}
 
         if terms:
+            where, args = candidates(db, "notes", terms)
+            conditions.append(where)
+            self.args.extend(args)
 
             def matches(
                 pid: str, claim: str, comment: str, anchors: str, topic: str | None
@@ -209,7 +213,7 @@ def note_center_router(store: Store) -> APIRouter:
     @router.get("")
     def list_notes(query: Annotated[NotePage, Query()]) -> dict[str, Any]:
         with store.connect() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             return NoteQuery(db, query).page(query)
 
     @router.get("/topics")
@@ -226,7 +230,7 @@ def note_center_router(store: Store) -> APIRouter:
     @router.post("/export")
     def download(body: NoteExport) -> Response:
         with store.connect() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             notes = NoteQuery(db, body.filters, body.note_ids)
             rows = notes.items()
         if (body.note_ids and len(rows) != len(body.note_ids)) or (

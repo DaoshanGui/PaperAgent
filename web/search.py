@@ -10,6 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from web.local_search import candidates
 from web.note_center import NoteFilters, NoteQuery
 from web.search_text import fold
 from web.store import Store
@@ -70,7 +71,10 @@ def excerpt(text: str, terms: list[str]) -> str:
 
 def papers(db: sqlite3.Connection, terms: list[str]) -> Iterator[dict[str, Any]]:
     # Searching the imported text also covers papers not yet in the vector index.
-    for row in db.execute("SELECT id,metadata,text FROM papers ORDER BY rowid DESC"):
+    where, args = candidates(db, "papers", terms)
+    for row in db.execute(
+        "SELECT id,metadata,text FROM papers WHERE " + where + " ORDER BY rowid DESC", args
+    ):
         body = fold(row["text"])
         if all(t in body for t in terms):
             title = json.loads(row["metadata"]).get("title") or row["id"]
@@ -78,13 +82,15 @@ def papers(db: sqlite3.Connection, terms: list[str]) -> Iterator[dict[str, Any]]
 
 
 def turns(db: sqlite3.Connection, terms: list[str]) -> Iterator[dict[str, Any]]:
+    where, args = candidates(db, "turns", terms)
     rows = db.execute(
-        """SELECT j.id, j.session_id, s.title, json_extract(j.input,'$.question') AS question,
+        f"""SELECT j.id, j.session_id, s.title, json_extract(j.input,'$.question') AS question,
                   json_extract(j.result,'$.answer_html') AS answer
            FROM jobs j JOIN sessions s ON s.id=j.session_id
            WHERE j.kind='chat' AND j.status='completed'
              AND json_valid(j.input) AND json_valid(j.result)
-           ORDER BY j.rowid DESC"""
+           AND {where} ORDER BY j.rowid DESC""",
+        args,
     )
     for row in rows:
         question = str(row["question"] or "")
@@ -130,7 +136,7 @@ def search_router(store: Store) -> APIRouter:
         terms = fold(query.q).split()
         result = {}
         with store.connect() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             for kind, factory in (("papers", papers), ("turns", turns), ("notes", None)):
                 if query.kind not in ("all", kind):
                     continue

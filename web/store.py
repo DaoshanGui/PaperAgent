@@ -10,6 +10,7 @@ from uuid import uuid4
 from domain.execution import checkpoint
 from pipeline.profile import LABELS, MAX_LENGTH, ProfileInputError
 from web import session_store
+from web import extensions
 from web.migrations import migrate
 
 
@@ -39,6 +40,7 @@ class Store:
         self.path = root / "workspace.sqlite3"
         with self.connect() as db:
             migrate(db)
+            extensions.install(db)
 
     @contextmanager
     def connect(self):
@@ -66,9 +68,15 @@ class Store:
     def sessions(self):
         with self.connect() as db:
             return [
-                {**_header(r), "created_at": r["created_at"]}
+                {
+                    **_header(r),
+                    "created_at": r["created_at"],
+                    **{key: True for key in ("pinned", "archived") if r[key]},
+                }
                 for r in db.execute(
-                    "SELECT id,title,created_at,paper_ids FROM sessions ORDER BY created_at DESC,rowid DESC"
+                    """SELECT s.id,title,created_at,paper_ids,pinned,archived FROM sessions s
+                    LEFT JOIN session_flags f ON s.id=f.session_id
+                    ORDER BY coalesce(pinned,0) DESC,created_at DESC,s.rowid DESC"""
                 )
             ]
 
@@ -132,7 +140,11 @@ class Store:
         with self.connect() as db:
             db.execute(
                 "INSERT INTO sessions(id,title,paper_ids) VALUES (?,?,?)",
-                (session["id"], session["title"], dumps(paper_ids) if paper_ids is not None else None),
+                (
+                    session["id"],
+                    session["title"],
+                    dumps(paper_ids) if paper_ids is not None else None,
+                ),
             )
         return session
 
@@ -209,30 +221,38 @@ class Store:
 
     def usage_totals(self, session_id):
         with self.connect() as db:
-            row = db.execute("""
+            row = db.execute(
+                """
                 SELECT coalesce(sum(json_extract(result,'$.usage.call_count')),0) AS call_count,
                        coalesce(sum(json_extract(result,'$.usage.call_count')
                                    - json_extract(result,'$.usage.reported_calls')),0) AS unreported_calls,
                        count(*) - count(json_extract(result,'$.usage.call_count')) AS untracked_turns
                 FROM jobs WHERE session_id=? AND status IN ('completed','error')
-            """, (session_id,)).fetchone()
+            """,
+                (session_id,),
+            ).fetchone()
             return dict(row)
 
-    def jobs(self, session_id=None, *, after=None):
+    def jobs(self, session_id=None, *, after=None, before=None, limit=None):
         with self.connect() as db:
             if session_id:
                 cursor = 0
-                if after:
+                if after or before:
                     match = db.execute(
-                        "SELECT rowid FROM jobs WHERE session_id=? AND id=?", (session_id, after)
+                        "SELECT rowid FROM jobs WHERE session_id=? AND id=?",
+                        (session_id, after or before),
                     ).fetchone()
                     if not match:
-                        raise KeyError(after)
+                        raise KeyError(after or before)
                     cursor = match[0]
+                op = "<" if before else ">"
+                suffix = f" DESC LIMIT {int(limit)}" if limit else ""
                 rows = db.execute(
-                    "SELECT * FROM jobs WHERE session_id=? AND rowid>? ORDER BY rowid",
+                    f"SELECT * FROM jobs WHERE session_id=? AND rowid{op}? ORDER BY rowid{suffix}",
                     (session_id, cursor),
                 )
+                if limit:
+                    rows = reversed(rows.fetchall())
             else:
                 rows = db.execute(
                     """SELECT * FROM jobs WHERE kind!='chat' AND (

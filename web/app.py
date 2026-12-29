@@ -10,7 +10,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -46,6 +46,13 @@ logger = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 
 
+class SessionEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=120)
+    pinned: bool
+    archived: bool
+
+
 class SessionOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     paper_ids: list[Annotated[str, Field(min_length=1)]] | None = Field(default=None, min_length=1)
@@ -61,7 +68,9 @@ class SessionOptions(BaseModel):
 class OrganizationEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     category: str = Field(default="", max_length=48)
-    tags: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(default_factory=list, max_length=20)
+    tags: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(
+        default_factory=list, max_length=20
+    )
     favorite: bool = False
 
     @field_validator("tags")
@@ -86,7 +95,10 @@ class Workspace:
         self.store = Store(self.root)
         # Browsers can open different workspaces on the same localhost port.
         with self.store.connect() as db:
-            db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES ('workspace_id',?)", (uuid4().hex,))
+            db.execute(
+                "INSERT OR IGNORE INTO settings(key,value) VALUES ('workspace_id',?)",
+                (uuid4().hex,),
+            )
         self.workspace_id = self.store.setting("workspace_id")
         self.library = Library(self.store, self.root, RetrievalConfig.from_mapping(config))
         self.library.bootstrap()
@@ -96,7 +108,9 @@ class Workspace:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paperagent")
         self.live_jobs = {}
         self.store.recover_jobs()
-        self.scheduler = Scheduler(self.store, self.executor, self.live_jobs, config.get("job_timeout_seconds", {}))
+        self.scheduler = Scheduler(
+            self.store, self.executor, self.live_jobs, config.get("job_timeout_seconds", {})
+        )
 
     def submit(self, kind, payload, session_id=None):
         def execute(job_id):
@@ -135,14 +149,16 @@ class Workspace:
                 continue
             try:
                 with TemporaryDirectory(prefix="paperagent-download-", dir=self.root) as temporary:
-                    path = Path(temporary) / 'paper.pdf'
+                    path = Path(temporary) / "paper.pdf"
                     progress(f"正在下载第 {number}/{len(papers)} 篇论文：{paper['title']}")
                     self.literature.download(paper["arxiv_id"], path)
                     progress(f"正在解析并加入论文库：{paper['title']}")
                     metadata = {k: v for k, v in paper.items() if k != "introduction_chunks"}
                     if existing:
                         metadata["paper_id"] = existing["id"]
-                    saved = self.library.import_file(path, paper["title"] + '.pdf', metadata=metadata)
+                    saved = self.library.import_file(
+                        path, paper["title"] + ".pdf", metadata=metadata
+                    )
                 pending_index[saved["paper_id"]] = paper["title"]
                 added += 1
                 progress(f"已加入 {added} 篇论文，已处理 {number}/{len(papers)} 篇")
@@ -158,11 +174,16 @@ class Workspace:
             try:
                 progress("正在更新检索索引")
                 self.index_builder()
-                missing = [title for pid, title in pending_index.items()
-                           if not self.library.paper(pid)["indexed"]]
+                missing = [
+                    title
+                    for pid, title in pending_index.items()
+                    if not self.library.paper(pid)["indexed"]
+                ]
                 if missing:
                     failed = True
-                    reports.append("索引已更新，以下论文未加入检索，原文已保留。" + "、".join(missing))
+                    reports.append(
+                        "索引已更新，以下论文未加入检索，原文已保留。" + "、".join(missing)
+                    )
                 else:
                     reports.append("检索索引已更新，新导入论文可以用于后续问答。")
             except Stopped:
@@ -172,14 +193,22 @@ class Workspace:
                 failed = True
                 reports.append("原文已保存，但索引更新失败。请在论文库点击“更新检索索引”重试。")
             progress(reports[-1])
-        return {"message": "导入结果：\n\n" + "\n\n".join(f"{i}. {text}" for i, text in enumerate(reports, 1)),
-                "status": "error" if failed else "ok"}
+        return {
+            "message": "导入结果：\n\n"
+            + "\n\n".join(f"{i}. {text}" for i, text in enumerate(reports, 1)),
+            "status": "error" if failed else "ok",
+        }
 
     def chat(self, job_id, session_id, request, config):
         question = request.text
         saved = self.store.load_session(session_id)
         state = AgentState(**saved.state)
-        runtime = {**self.config, "cache_search": True, "retrieval": asdict(config), "online_enabled": request.online_enabled}
+        runtime = {
+            **self.config,
+            "cache_search": True,
+            "retrieval": asdict(config),
+            "online_enabled": request.online_enabled,
+        }
         ids = self.store.session_header(session_id).get("paper_ids")
         if ids is not None:
             self.library.indexes.require_scope(ids, pinned=config)
@@ -203,31 +232,54 @@ class Workspace:
         for stage in result.trace.stages:
             if stage.status in {"error", "degraded"}:
                 output = stage.output if isinstance(stage.output, dict) else {}
-                logger.warning("%s / %s: %s", result.trace.turn_id, stage.stage,
-                               stage.error or output.get("generation_error") or output.get("reason") or "stage incomplete")
+                logger.warning(
+                    "%s / %s: %s",
+                    result.trace.turn_id,
+                    stage.stage,
+                    stage.error
+                    or output.get("generation_error")
+                    or output.get("reason")
+                    or "stage incomplete",
+                )
                 limited = result.trace.plan and result.trace.plan["budget"]["stopped_by"]
                 if not limited and stage.stage in {"Reflect", "Generate"}:
-                    display_answer = "这轮回答未能完成。请展开下方“查看回答过程”，查看失败步骤和原因。"
+                    display_answer = (
+                        "这轮回答未能完成。请展开下方“查看回答过程”，查看失败步骤和原因。"
+                    )
         references, citations = public_citations(result, self.library)
         coverage = []
         if not result.trace.plan and result.action in ("answer", "partial_answer"):
-            coverage = unmatched_names(result.trace.to_dict(), question, {r["paper_id"]: r for r in references})
+            coverage = unmatched_names(
+                result.trace.to_dict(), question, {r["paper_id"]: r for r in references}
+            )
         if ids is not None:
             allowed = set(ids)
-            if any(row["paper_id"] not in allowed for row in (*result.evidence, *references, *citations)):
+            if any(
+                row["paper_id"] not in allowed
+                for row in (*result.evidence, *references, *citations)
+            ):
                 raise ScopeUnavailable("引用超出了所选论文范围，本轮未保存，请重新提问。")
-        public = {"answer_html": answer_html(display_answer, references, result.citation_instances),
-                  "references": references, "citations": citations,
-                  "action": result.action, "trace": readable_trace(result.trace), "usage": result.usage}
+        public = {
+            "answer_html": answer_html(display_answer, references, result.citation_instances),
+            "references": references,
+            "citations": citations,
+            "action": result.action,
+            "trace": readable_trace(result.trace),
+            "usage": result.usage,
+        }
         if coverage:
-            public["coverage_warning"] = "本轮未匹配到以下对象的引用，请核对后再使用结论。" + "、".join(coverage)
+            public["coverage_warning"] = (
+                "本轮未匹配到以下对象的引用，请核对后再使用结论。" + "、".join(coverage)
+            )
         publish({"type": "progress", "message": "正在保存回答和引用"})
-        begin_commit('chat')
+        begin_commit("chat")
         self.store.save_turn(saved, job_id, state, result.trace, public)
 
 
 def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
-    workspace = Workspace(config, data_dir, pipeline_factory=pipeline_factory, index_builder=index_builder)
+    workspace = Workspace(
+        config, data_dir, pipeline_factory=pipeline_factory, index_builder=index_builder
+    )
 
     @asynccontextmanager
     async def lifespan(app):
@@ -242,21 +294,31 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     app.include_router(notes_router(workspace.library, workspace.store))
     app.include_router(note_center_router(workspace.store))
     app.include_router(search_router(workspace.store))
-    app.include_router(profile_router(workspace, model_ready=pipeline_factory is not None or has_api_key(config)))
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+    app.include_router(
+        profile_router(workspace, model_ready=pipeline_factory is not None or has_api_key(config))
+    )
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+    )
 
     @app.middleware("http")
     async def local_requests(request: Request, call_next):
         # A different website must not spend the user's API balance or upload files.
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
-            if request.headers.get("x-paperagent") != "workspace" or (origin and urlsplit(origin).netloc != request.headers.get("host")):
-                return JSONResponse({"detail": "请从本地 PaperAgent 页面提交请求。"}, status_code=403)
+            if request.headers.get("x-paperagent") != "workspace" or (
+                origin and urlsplit(origin).netloc != request.headers.get("host")
+            ):
+                return JSONResponse(
+                    {"detail": "请从本地 PaperAgent 页面提交请求。"}, status_code=403
+                )
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+        )
         return response
 
     @app.exception_handler(ScopeUnavailable)
@@ -276,9 +338,16 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
             present for key, present in health["index_files"].items() if key != "manifest"
         ):
             status = "missing"
-        return {"workspace_id": workspace.workspace_id, "model": config["model"], "api_key_ready": has_api_key(config),
-                "can_rollback": bool(workspace.store.setting("previous_index")),
-                "corpus_status": status, "paper_count": max(0, health["paper_count"] - len(current.excluded_paper_ids)) if health["index_ready"] else 0}
+        return {
+            "workspace_id": workspace.workspace_id,
+            "model": config["model"],
+            "api_key_ready": has_api_key(config),
+            "can_rollback": bool(workspace.store.setting("previous_index")),
+            "corpus_status": status,
+            "paper_count": max(0, health["paper_count"] - len(current.excluded_paper_ids))
+            if health["index_ready"]
+            else 0,
+        }
 
     @app.get("/api/notes/recent")
     def latest_notes():
@@ -295,26 +364,54 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
             workspace.library.indexes.require_scope(ids)
         return workspace.store.create_session(ids)
 
+    @app.patch("/api/sessions/{session_id}")
+    def edit_session(session_id: str, body: SessionEdit):
+        with workspace.store.connect() as db:
+            if not db.execute(
+                "UPDATE sessions SET title=? WHERE id=?", (body.title, session_id)
+            ).rowcount:
+                raise KeyError(session_id)
+            db.execute(
+                "INSERT OR REPLACE INTO session_flags VALUES(?,?,?)",
+                (session_id, body.pinned, body.archived),
+            )
+        return {"id": session_id}
+
     @app.get("/api/sessions/{session_id}")
-    def session(session_id: str, after: str | None = None):
+    def session(
+        session_id: str,
+        after: str | None = None,
+        before: str | None = None,
+        limit: int | None = Query(None, ge=1, le=100),
+    ):
+        if (after is not None and (before or limit)) or (before and not limit):
+            raise HTTPException(422, "翻页参数冲突。")
         row = workspace.store.session_header(session_id)
-        turns = workspace.store.jobs(session_id, after=after)
+        turns = workspace.store.jobs(
+            session_id, after=after, before=before, limit=limit + 1 if limit else None
+        )
+        paging = {"older": len(turns) > limit} if limit else {}
+        if limit:
+            turns = turns[-limit:]
         try:
             state = workspace.store.load_session(session_id).state
         except (TypeError, ValueError):
             state = {"memory_recovery": "blocked"}
         context_limit = workspace.config.get("context_budget_tokens", DEFAULT_TOKENS)
         metrics = session_metrics(state, turns, context_limit)
-        if after is not None:
+        if after is not None or limit:
             metrics["usage"].update(workspace.store.usage_totals(session_id))
-        return {**row, "turns": turns, "metrics": metrics}
+        return {**row, **paging, "turns": turns, "metrics": metrics}
 
     @app.delete("/api/sessions/{session_id}")
     def delete_session(session_id: str):
         workspace.store.session_header(session_id)
         with workspace.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM jobs WHERE session_id=? AND status IN ('queued','running')", (session_id,)).fetchone():
+            if db.execute(
+                "SELECT 1 FROM jobs WHERE session_id=? AND status IN ('queued','running')",
+                (session_id,),
+            ).fetchone():
                 raise HTTPException(409, "请等待本轮回答完成后再删除会话。")
             db.execute("DELETE FROM jobs WHERE session_id=?", (session_id,))
             db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
@@ -325,7 +422,9 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         try:
             workspace.store.load_session(session_id)
         except (ValueError, TypeError) as exc:
-            raise HTTPException(409, "会话记录不完整。已保留原数据，请检查会话或新建会话。") from exc
+            raise HTTPException(
+                409, "会话记录不完整。已保留原数据，请检查会话或新建会话。"
+            ) from exc
         ids = workspace.store.session_header(session_id).get("paper_ids")
         if body.paper_ids is not None and body.paper_ids != ids:
             raise HTTPException(409, "当前会话的论文范围已固定，请重新选择论文并新建会话。")
@@ -336,9 +435,15 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         question = body.question.strip()
         if not question:
             raise HTTPException(422, "请输入问题。")
-        if not has_api_key(config) and pipeline_factory is None and not parse_profile_turn(question).local_only:
+        if (
+            not has_api_key(config)
+            and pipeline_factory is None
+            and not parse_profile_turn(question).local_only
+        ):
             raise HTTPException(409, "请在项目 .env 中填写 API 密钥，然后重新启动网页服务。")
-        return workspace.submit("chat", {"question": question, "online_enabled": body.online_enabled}, session_id)
+        return workspace.submit(
+            "chat", {"question": question, "online_enabled": body.online_enabled}, session_id
+        )
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: str):
@@ -354,14 +459,19 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     @app.get("/api/jobs/{job_id}/events")
     async def events(job_id: str, request: Request, brief: bool = False):
         job = workspace.store.job(job_id)
-        live = workspace.scheduler.stream(job_id) if job["status"] in {"queued", "running"} else None
+        live = (
+            workspace.scheduler.stream(job_id) if job["status"] in {"queued", "running"} else None
+        )
 
         def final():
             done = workspace.store.job(job_id)
             return {"id": job_id, "status": done["status"]} if brief else done
 
-        return StreamingResponse(job_events(request, live, final),
-                                 media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+        return StreamingResponse(
+            job_events(request, live, final),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
+        )
 
     @app.get("/api/library/jobs")
     def library_jobs():
@@ -381,8 +491,10 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
     @app.get("/api/papers/{paper_id}/reader")
     def reader(paper_id: str):
         row = workspace.library.paper(paper_id)
-        return {"pages": DocumentProcessor.pages(row, layout=True),
-                "document_version": DocumentProcessor.identity(row).document_version}
+        return {
+            "pages": DocumentProcessor.pages(row, layout=True),
+            "document_version": DocumentProcessor.identity(row).document_version,
+        }
 
     @app.get("/api/papers/{paper_id}/original")
     def original(paper_id: str):
@@ -391,7 +503,12 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
             raise HTTPException(404, "这篇论文尚未保存原文，请使用来源链接。")
         path = Path(paper["original"])
         if path.suffix == ".pdf":
-            return FileResponse(path, media_type="application/pdf", filename=f"{paper_id}.pdf", content_disposition_type="inline")
+            return FileResponse(
+                path,
+                media_type="application/pdf",
+                filename=f"{paper_id}.pdf",
+                content_disposition_type="inline",
+            )
         return PlainTextResponse(path.read_text(encoding="utf-8"))
 
     @app.post("/api/papers", status_code=202)

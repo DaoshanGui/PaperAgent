@@ -1,0 +1,16 @@
+.sidebar-label, .actions { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.sidebar-label button { color:var(--accent); font-size:inherit; }
+#older-turns { align-self:center; margin:5px; }
+.panel { width:min(460px,94vw); max-height:88dvh; padding:22px; border:1px solid var(--line); border-radius:18px; background:var(--paper,#fff); color:var(--ink); }
+.panel::backdrop { background:#0c241f66; }
+.panel :is(h2,h3) { margin:0 0 14px; }
+.panel label { display:block; margin:10px 0; }
+.panel :is(input:not([type=checkbox]), select, textarea), .suite-field { width:100%; background:transparent; color:inherit; border:1px solid var(--line); border-radius:8px; padding:8px; }
+.panel .actions { margin-top:14px; }
+.panel button { padding:7px 10px; border-radius:8px; }
+.panel button:hover:not(.primary) { background:var(--wash); }
+.panel.wide { width:min(880px,94vw); }
+.panel output { display:block; color:var(--accent); overflow-wrap:anywhere; }
+.panel small { color:var(--muted); }
+.stack { display:grid; gap:10px; min-width:0; }
+.surface { border:1px solid var(--line); border-radius:12px; padding:14px; overflow-wrap:anywhere; min-width:0; }
