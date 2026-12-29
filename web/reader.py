@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from uuid import uuid4
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
@@ -12,6 +13,16 @@ from corpus.pdf_text import PDF_LOCK
 from retrieval.provenance import document_version
 from web.documents import DocumentProcessor, DocumentStore
 from web.search_text import fold, page_matches
+
+
+class Figure(BaseModel):
+    version: str = Field(min_length=1, max_length=128)
+    page: int = Field(ge=1)
+    x: float = Field(ge=0, lt=1)
+    y: float = Field(ge=0, lt=1)
+    width: float = Field(ge=0.005, le=1)
+    height: float = Field(ge=0.005, le=1)
+    caption: str = Field(min_length=1, max_length=2000)
 
 
 class FindText(BaseModel):
@@ -53,10 +64,16 @@ def reader_router(documents: DocumentStore) -> APIRouter:
         path = Path(documents.reader_source(paper_id)["original"])
         version = _version(path)
         pages = [{"page": 1}]
+        outline = []
         if path.suffix == ".pdf":
             import pymupdf
 
             with PDF_LOCK, pymupdf.open(path) as pdf:
+                outline = [
+                    {"level": level, "title": title, "page": n}
+                    for level, title, n in pdf.get_toc()
+                    if 1 <= n <= len(pdf)
+                ]
                 pages = []
                 for page in pdf:
                     rect = page.rect
@@ -64,7 +81,67 @@ def reader_router(documents: DocumentStore) -> APIRouter:
                         {"page": page.number + 1, "width": rect.width, "height": rect.height}
                     )
         _version(path, version)
-        return {"document_version": version, "page_count": len(pages), "pages": pages}
+        return {
+            "document_version": version,
+            "page_count": len(pages),
+            "pages": pages,
+            **({"outline": outline} if outline else {}),
+        }
+
+    @router.get("/figures")
+    def figures(paper_id: str):
+        with documents.store.connect() as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT * FROM figure_notes WHERE paper_id=? ORDER BY rowid DESC", (paper_id,)
+                )
+            ]
+
+    @router.post("/figures", status_code=201)
+    def add_region(paper_id: str, body: Figure):
+        if (
+            body.x + body.width > 1.0000001
+            or body.y + body.height > 1.0000001
+            or not body.caption.strip()
+        ):
+            raise HTTPException(422, "请框选页内图表并填写笔记。")
+        path = Path(documents.reader_source(paper_id)["original"])
+        _version(path, body.version)
+        if path.suffix.lower() != ".pdf":
+            raise HTTPException(422, "仅 PDF 支持图表笔记。")
+        import pymupdf
+
+        with PDF_LOCK, pymupdf.open(path) as pdf:
+            if body.page > len(pdf):
+                raise HTTPException(422, "页码超出范围。")
+        uid = uuid4().hex
+        with documents.store.connect() as db:
+            _version(path, body.version)
+            db.execute(
+                "INSERT INTO figure_notes VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    uid,
+                    paper_id,
+                    body.version,
+                    body.page,
+                    body.x,
+                    body.y,
+                    body.width,
+                    body.height,
+                    body.caption.strip(),
+                ),
+            )
+        return {"id": uid}
+
+    @router.delete("/figures/{uid}")
+    def remove_region(paper_id: str, uid: str):
+        with documents.store.connect() as db:
+            if not db.execute(
+                "DELETE FROM figure_notes WHERE paper_id=? AND id=?", (paper_id, uid)
+            ).rowcount:
+                raise KeyError(uid)
+        return {"id": uid}
 
     @router.post("/reader/find")
     def find(paper_id: str, query: FindText):
@@ -101,7 +178,7 @@ def reader_router(documents: DocumentStore) -> APIRouter:
         text = read_page(documents, paper_id, number, version, layout=False)["text"]
         if not 0 <= start < end <= len(text):
             raise HTTPException(422, "引用位置超出原文范围。")
-        return {"text": text[start:min(end, start + 240)], "truncated": end - start > 240}
+        return {"text": text[start : min(end, start + 240)], "truncated": end - start > 240}
 
     @router.get("/pages/{number}.png")
     def image(paper_id: str, number: int, version: str | None = None):

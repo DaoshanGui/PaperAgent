@@ -216,7 +216,17 @@
       <button id="export-notes" class="secondary">导出 Markdown</button>
       <ol id="note-list"></ol>
     </section>
-    <div id="reader-content"></div>
+    <div id="reader-tabs" class="scroll-tools" hidden></div>
+    <div id="page-tools" class="scroll-tools" hidden>
+      <select id="toc" aria-label="文档目录"></select>
+      <label>第 <input id="page-go" type="number" min="1" aria-label="跳转页码"> <span id="page-total"></span></label>
+      <button id="page-jump">跳转</button>
+      <select id="page-scale" aria-label="页面缩放"><option value="">适宽</option><option>90%</option><option>125%</option><option>150%</option><option>200%</option></select>
+      <button id="pair">并排</button>
+      <button id="draw-figure" aria-pressed="false">框选图表</button>
+      <button id="figures">图表笔记</button>
+    </div>
+    <div id="reader-spread"><div id="reader-content"></div><div id="companion" hidden></div></div>
     <footer id="reader-footer"></footer>
   </aside>
   <dialog id="evidence-dialog" aria-labelledby="evidence-heading">

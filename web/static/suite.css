@@ -14,3 +14,22 @@
 .panel small { color:var(--muted); }
 .stack { display:grid; gap:10px; min-width:0; }
 .surface { border:1px solid var(--line); border-radius:12px; padding:14px; overflow-wrap:anywhere; min-width:0; }
+
+#reader-spread { flex:1; min-height:0; display:flex; }
+#reader-content { min-width:0; }
+#companion { flex:1; min-width:0; overflow:auto; border-left:1px solid var(--line); }
+#companion img { width:100%; }
+#companion .actions { padding:6px; position:sticky; top:0; background:var(--paper); }
+#companion .actions label { max-width:40%; }
+#companion select { max-width:100%; }
+.scroll-tools { padding:5px 14px; display:flex; align-items:center; gap:7px; overflow-x:auto; white-space:nowrap; flex-shrink:0; border-bottom:1px solid var(--line); }
+.scroll-tools :is(button,input,select), #companion :is(input,select) { padding:5px; background:var(--wash); border:0; border-radius:6px; color:var(--ink); font-size:13px; }
+.scroll-tools input, #companion input { width:68px; }
+.scroll-tools :is(button,label,select) { flex-shrink:0; }
+.scroll-tools :is(.reader-tab,select) { max-width:145px; text-overflow:ellipsis; overflow:hidden; vertical-align:middle; }
+.scroll-tools [aria-pressed=true] { color:white; background:var(--accent); }
+.drawing .pdf-sheet { touch-action:none; user-select:none; }
+.drawing .pdf-sheet * { pointer-events:none; }
+.drawing .pdf-sheet { cursor:crosshair; }
+.figure-rect { position:absolute; outline:2px solid #da7920; background:#ef912633; pointer-events:none; z-index:4; }
+@media (max-width:760px) { #reader-spread { flex-direction:column; } }

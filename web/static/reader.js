@@ -1,3 +1,4 @@
+import {readerDesk} from './reader-desk.js';
 import {notebook, selectionAnchors, endOf} from './notes.js';
 import {readingHints} from './profile.js';
 import {createReaderFind} from './reader-find.js';
@@ -22,12 +23,14 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
     open: findText => openPaper(readerPaper, {findText, deferHints: true}),
     jump: page => viewport?.jump(page)
   });
+  const desk = readerDesk({openPaper, expand, current: () => viewport?.current() || 1});
   function savePosition() {
     if (versionRead) rememberRead(readerPaper.id, versionRead, viewport?.current() || 1);
   }
   window.addEventListener('pagehide', savePosition);
   function release() {
     savePosition();
+    desk.release();
     versionRead = null;
     viewport?.close();
     viewport = null;
@@ -207,6 +210,7 @@ export function createReader({setView, insert, changed: layoutChanged, closed, n
     }
     if (signal.aborted) return;
     versionRead = documentData.document_version;
+    desk.attach(paper, documentData, viewport, signal);
     savePosition();
     if (findText) finder.focus();
     for (const page of findText ? [] : targets) {

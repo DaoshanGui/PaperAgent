@@ -78,6 +78,7 @@ export function pdfViewport(content, pages, load, render) {
   }
   const observer = new ResizeObserver(() => resize());
   observer.observe(content);
+  observer.observe(track);
   content.addEventListener('scroll', schedule, {passive: true});
 
   async function jump(number) {
@@ -98,6 +99,7 @@ export function pdfViewport(content, pages, load, render) {
     for (const [i, slot] of slots) remove(i, slot);
   }
   return {
+    scale: value => { track.style.width = value; resize(); },
     jump, close,
     current: () => tops.length ? pageAt(content.scrollTop + content.clientHeight * .3) + 1 : 1,
     page: number => slots.get(number - 1)?.ready,
