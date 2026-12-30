@@ -10,6 +10,10 @@ function count(data) {
     el('small','',data.reserved_tokens?'另预留 '+data.reserved_tokens+' Token · ¥'+Number(data.reserved_cost).toFixed(6):''));
 }
 
+export function displayMode(mode) {
+  $('show-usage').querySelector('span').textContent = ({economy:'节省',local:'仅本地',deep:'深入'})[mode] || '';
+}
+
 export function usageCenter(dismiss) {
   async function open(project='') {
     dismiss();
@@ -50,7 +54,7 @@ export function usageCenter(dismiss) {
         }
         if (settings.daily_cny && (!settings.input_rate || !settings.output_rate)) throw new Error('请先填写两项单价。');
         await send('/api/usage',settings,'PUT');
-        $('show-usage').dataset.mode=settings.mode;
+        displayMode(settings.mode);
         modal.close();
         notify('已保存用量设置。');
       },'primary')));

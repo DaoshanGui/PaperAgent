@@ -32,6 +32,12 @@ def _lookup(config, scope, stamp, query, top_k, mode, filters, sparse_query):
 
 
 class CachedSearcher(HybridSearcher):
+    @classmethod
+    def for_backend(cls, backend):
+        # Only the built-in disk reader is determined by config, file stamps and scope.
+        # A custom backend may depend on external state and must keep its own lifetime.
+        return cls if backend is HybridSearcher else backend
+
     def search(self, query, top_k=None, *, mode="hybrid_rerank", filters=None, sparse_query=None):
         if top_k is not None and (type(top_k) is not int or not 0 < top_k <= 40):
             return super().search(

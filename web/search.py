@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from web.local_search import candidates
 from web.note_center import NoteFilters, NoteQuery
-from web.search_text import fold
+from web.search_text import fold, original_offset
 from web.store import Store
 
 
@@ -64,7 +64,7 @@ def excerpt(text: str, terms: list[str]) -> str:
     index = folded.find(" ".join(terms))
     if index == -1:
         index = next((pos for term in terms if (pos := folded.find(term)) >= 0), 0)
-    start = max(0, index - 42)
+    start = max(0, original_offset(compact, folded, index) - 42)
     end = min(len(compact), start + 145)
     return ("…" if start else "") + compact[start:end] + ("…" if end < len(compact) else "")
 

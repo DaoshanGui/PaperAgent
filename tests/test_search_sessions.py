@@ -45,3 +45,12 @@ def test_dirty_and_literal(tmp_path):
         with ws.store.connect() as db:
             db.execute("DELETE FROM papers WHERE id='a'")
         assert not results("fresh")
+
+
+def test_excerpt_retains_hit_after_unicode_expansion():
+    from web.search import excerpt
+
+    text = "ﬃ" * 100 + " 结果 A result " + "z" * 300
+    assert "结果 A result" in excerpt(text, ["result"])
+    text = "e\u0301" * 160 + " 结果 A result " + "z" * 300
+    assert "结果 A result" in excerpt(text, ["结果"])

@@ -164,7 +164,9 @@ class ResearchPipeline:
             self.budget = TurnBudget(self.runtime_config.get("agent_budget", {}))
             client = BudgetedClient(client, self.budget)
         self.stage_client = client
-        local_search = CachedSearcher if self.runtime_config.get("cache_search") else HybridSearcher
+        local_search = HybridSearcher
+        if self.runtime_config.get("cache_search"):
+            local_search = CachedSearcher.for_backend(local_search)
         scope = self.runtime_config.get("paper_scope")
         self.paper_scope = None
         if scope is not None:

@@ -1,7 +1,7 @@
 import {$, el, action, api} from './ui.js';
 import {state} from './state.js';
 import {icon} from './icons.js';
-import {highlight, searchPattern} from './highlight.js';
+import {highlight, searchPattern, fold} from './highlight.js';
 import {labelNote} from './note-labels.js';
 
 const groups = {papers: ['论文原文', 'paper'], turns: ['历史问答', 'chat'], notes: ['笔记', 'note']};
@@ -23,13 +23,13 @@ export function createFinder({selectSession, openPaper, searchNotes}) {
     });
   }
   function showTitles(text) {
-    const query = text.toLowerCase();
+    const query = fold(text), pattern = searchPattern(text);
     for (const [type, label, rows, handler] of [
       ['papers', '论文', state.papers, openPaper],
       ['turns', '会话', state.sessions, s => selectSession(s.id)]
     ]) {
       if (kind !== 'all' && kind !== type) continue;
-      const items = rows.filter(r => r.title.toLowerCase().includes(query));
+      const items = rows.filter(r => fold(r.title).includes(query));
       if (!items.length) continue;
       results.append(el('h3', '', label + ' · ' + items.length));
       const group = el('div');
@@ -38,7 +38,8 @@ export function createFinder({selectSession, openPaper, searchNotes}) {
       function nextPage() {
         const offset = group.childElementCount - 1;
         for (const row of items.slice(offset, offset + (text ? 3 : 12))) {
-          const button = el('button', '', row.title);
+          const button = el('button');
+          highlight(button,row.title,pattern);
           button.prepend(icon(groups[type][1]));
           button.onclick = choose(() => handler(row));
           group.insertBefore(button, more);

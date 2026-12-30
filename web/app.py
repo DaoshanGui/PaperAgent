@@ -372,6 +372,7 @@ def create_app(config, data_dir, *, pipeline_factory=None, index_builder=None):
         return {
             "workspace_id": workspace.workspace_id,
             "model": workspace.usage.model,
+            "usage_mode": workspace.usage.current().mode,
             "api_key_ready": has_api_key(config),
             "can_rollback": bool(workspace.store.setting("previous_index")),
             "corpus_status": status,

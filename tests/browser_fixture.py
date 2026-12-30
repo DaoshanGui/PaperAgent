@@ -52,6 +52,18 @@ def prepare(root, patch, *, planned=False):
         job, _, _ = example(ws, scope=None)
         return {"job": job}
 
+    @app.post("/_fixture/history")
+    def history():
+        sid = ws.store.create_session()["id"]
+        with ws.store.connect() as db:
+            db.execute("UPDATE sessions SET title='ﬂow ＲＡＧ history' WHERE id=?", (sid,))
+            db.executemany(
+                """INSERT INTO jobs(id,kind,session_id,status,input,error)
+                   VALUES(?,'chat',?,'error',?,'fixture')""",
+                ((f"history-{i}",sid,json.dumps({"question":str(i)})) for i in range(83)),
+            )
+        return {"id":sid}
+
     @app.get("/_fixture/usage")
     def usage():
         return list(calls)

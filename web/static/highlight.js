@@ -1,6 +1,6 @@
 import {el} from './ui.js';
 
-const fold = text => text.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss').replace(/ς/g, 'σ');
+export const fold = text => text.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss').replace(/ς/g, 'σ');
 export function searchPattern(query) {
   const words = fold(query).split(/\s+/).filter(Boolean).map(s => s.replace(/[.*+?^$()|[\]\\]/g, '\\$&'));
   return words.length ? new RegExp(words.sort((a,b) => b.length - a.length).join('|'), 'gu') : null;

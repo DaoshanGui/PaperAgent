@@ -90,7 +90,7 @@ export function createHome({openPaper, selectSession, insert}) {
 
   function resume() {
     const last = read(workspaceKey('last'));
-    const eligible = s => s.id !== state.sessionId && s.title !== '新会话';
+    const eligible = s => !s.archived && s.id !== state.sessionId && s.title !== '新会话';
     const session = state.sessions.find(s => s.id === last && eligible(s)) || state.sessions.find(eligible);
     const button = $('resume');
     button.hidden = !session || !!paperScope();

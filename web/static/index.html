@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/assets/knowledge.css">
   <link rel="stylesheet" href="/assets/research.css">
   <link rel="stylesheet" href="/assets/suite.css">
+  <link rel="stylesheet" href="/assets/appearance.css">
   <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -36,8 +37,9 @@
     </nav>
     <div class="sidebar-label"><span id="list-heading">最近会话</span><button id="archives">已归档</button></div>
     <ol id="session-list" class="session-list"></ol>
+    <button id="show-preferences" class="nav-button" data-icon="filter">外观与快捷键</button>
     <button id="show-backups" class="nav-button" data-icon="download">数据与备份</button>
-    <button id="show-usage" class="nav-button" data-icon="chart">用量与预算</button>
+    <button id="show-usage" class="nav-button" data-icon="chart">用量与预算<span></span></button>
     <div class="sidebar-footer"><span class="model-icon" data-icon="model"></span><div>问答模型<small id="model-label">正在连接…</small></div></div>
   </aside>
   <div id="scrim" hidden></div>
@@ -193,6 +195,7 @@
     </section>
   </main>
   <aside id="reader" class="reader" hidden aria-label="论文阅读侧栏">
+    <div id="reader-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="阅读分栏宽度" aria-controls="reader-content"></div>
     <header>
       <div><span class="eyebrow">原始文档</span><h2 id="reader-title"></h2></div>
       <button id="expand-reader" class="secondary" aria-pressed="false">放大阅读</button>

@@ -1,5 +1,6 @@
+import {appearance} from './appearance.js';
 import {backupCenter} from './backup.js';
-import {usageCenter} from './usage-center.js';
+import {usageCenter, displayMode} from './usage-center.js';
 import {projects} from './projects.js';
 import {$, el, notify, api, action} from './ui.js';
 import {state, write} from './state.js';
@@ -85,6 +86,7 @@ async function loadStatus() {
   }
   state.workspaceId = value.workspace_id;
   $('model-label').textContent = value.model;
+  displayMode(value.usage_mode);
   $('rollback').hidden = !value.can_rollback;
   const states = {ready: '检索已就绪', missing: '尚未建立索引', incomplete: '索引不完整', stale: '索引需要更新', error: '索引检查失败'};
   $('corpus-status').textContent = states[value.corpus_status] || value.corpus_status;
@@ -94,5 +96,6 @@ async function loadStatus() {
 $('show-profile').onclick = action(showProfile);
 action(async () => {
   await Promise.all([loadStatus(), library.loadPapers(false).catch(error => notify(error.message))]);
+  appearance(nav.dismiss);
   await chat.start();
 })();

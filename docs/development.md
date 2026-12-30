@@ -21,7 +21,7 @@ make check
 | 索引 | `make check-performance` 检查增量构建，`make check-vectors` 对比全量向量 |
 | 取证策略 | `make check-agents OUTPUT_DIR=eval/results/agents-01` |
 | 会话与记忆 | `make check-memory` 检查重启恢复，`make check-compression` 检查长对话 |
-| 网页和引用定位 | 准备 Node.js、Playwright 和 Chromium 后，运行 `make check-browser` 和 `python -m tests.browser_fixture --planned` |
+| 网页和引用定位 | 准备 Node.js、Playwright 和 Chromium 后，运行 `make check-browser`、`python -m tests.browser_fixture --planned` 和 `python -m tests.browser_fixture --suite` |
 | 数据库迁移 | `make check-migration SOURCE_ROOT=/path/to/old-source`，提供 Git 提交 `2d1b5dd` 的源码目录 |
 
 这些检查不调用付费模型。可用 `PYTHON` 和 `CACHE_DIR` 指定解释器和模型缓存。

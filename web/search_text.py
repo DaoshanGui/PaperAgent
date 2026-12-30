@@ -21,6 +21,13 @@ def _offsets(text: str) -> Iterator[tuple[int, int]]:
         start = end
 
 
+def original_offset(text: str, folded: str, index: int) -> int:
+    """Map a hit back before slicing its source, including expanding ligatures."""
+    if text.isascii() or (len(text) == len(folded) and fold(text[:index]) == folded[:index]):
+        return index
+    return next((span[0] for i, span in enumerate(_offsets(text)) if i == index), 0)
+
+
 def page_matches(pages: list[dict[str, Any]], terms: list[str], limit: int) -> list[dict[str, int]]:
     pattern = re.compile(r"\s+".join(re.escape(t) for t in terms))
     locations: list[dict[str, int]] = []
